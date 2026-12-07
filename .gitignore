@@ -1,3 +1,4 @@
 node_modules
-lib
+# lib/ 随仓库提交：GitHub 直装用的就是它，只忽略源码映射以减少噪音。
+lib/**/*.map
 .DS_Store
