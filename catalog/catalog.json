@@ -1,0 +1,62 @@
+[
+  {
+    "name": "sequential-thinking",
+    "kind": "mcp",
+    "description": "分步推理辅助：把复杂问题拆成可检查的思考步骤。",
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+    "tags": ["reasoning", "local"],
+    "source": "index"
+  },
+  {
+    "name": "memory",
+    "kind": "mcp",
+    "description": "基于本地文件的知识图谱记忆，供跨会话复用。",
+    "transport": "stdio",
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-memory"],
+    "tags": ["memory", "local"],
+    "source": "index"
+  },
+  {
+    "name": "fetch",
+    "kind": "mcp",
+    "description": "抓取网页并转换为适合模型的 Markdown；需要本机安装 uv。",
+    "transport": "stdio",
+    "command": "uvx",
+    "args": ["mcp-server-fetch"],
+    "tags": ["web", "local"],
+    "source": "index"
+  },
+  {
+    "name": "context7",
+    "kind": "mcp",
+    "description": "检索框架与库的最新文档，减少过时 API 猜测。",
+    "transport": "streamable-http",
+    "url": "https://mcp.context7.com/mcp",
+    "tags": ["docs", "remote"],
+    "source": "index"
+  },
+  {
+    "name": "capability-hub-guide",
+    "kind": "skill",
+    "description": "使用能力中心查看、引入、启停与卸载 DSH 的 MCP 和 Skill。",
+    "tags": ["dsh", "guide"],
+    "source": "skills/capability-hub-guide"
+  },
+  {
+    "name": "mcp-config-review",
+    "kind": "skill",
+    "description": "审查 MCP 配置的传输方式、凭据与来源，指出只读和写入边界。",
+    "tags": ["mcp", "security"],
+    "source": "skills/mcp-config-review"
+  },
+  {
+    "name": "skill-authoring",
+    "kind": "skill",
+    "description": "按 frontmatter 与 kebab-case 约定编写可被 DSH 发现的 Skill。",
+    "tags": ["skill", "authoring"],
+    "source": "skills/skill-authoring"
+  }
+]

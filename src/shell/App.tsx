@@ -1,0 +1,279 @@
+/**
+ * The centre page. It owns the store's lifetime, measures the container for the
+ * three prototype breakpoints, and composes the sidebar, header, stats, cards
+ * and the portalled overlays.
+ */
+import {
+  useEffect, useRef, useState, useSyncExternalStore,
+  type ChangeEvent, type ReactNode,
+} from 'react'
+import type { CapabilityItem } from '../shared/types.js'
+import { Icon } from './icons.js'
+import type { HubApi } from './api.js'
+import { HubStore, selectStats, selectVisible } from './store.js'
+import { ensureStyles } from './styles.js'
+import { CapabilityCard } from './components/CapabilityCard.js'
+import { Drawer } from './components/Drawer.js'
+import { DialogHost, Scrim, Toasts } from './components/Dialogs.js'
+import { Portal, type ChSize } from './components/Portal.js'
+import { Sidebar } from './components/Sidebar.js'
+import { Toolbar } from './components/Toolbar.js'
+
+/** mac key hint for the search box. */
+function keyHint(): string {
+  if (typeof navigator === 'undefined') return '⌘ K'
+  return /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
+}
+
+/** Download the visible items with secrets already masked by the Host. */
+function exportVisible(items: CapabilityItem[], view: string, agent: string): void {
+  const data = {
+    generatedAt: new Date().toISOString(),
+    view,
+    agent,
+    secretFieldsMasked: true,
+    items: items.map(item => ({ ...item, agent: item.owner, secretFieldsMasked: true })),
+  }
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'capability-hub-export.json'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+/** Header copy per view. */
+function pageCopy(state: ReturnType<HubStore['getState']>): {
+  eyebrow: string
+  title: string
+  description: string
+  crumb: string
+} {
+  if (state.filter.scope === 'dsh') {
+    return {
+      eyebrow: '当前 profile',
+      title: 'DSH 能力',
+      description: '查看与管理这个 profile 的 MCP 与 Skill，配置写入补丁层后约 1 秒热生效。',
+      crumb: 'DSH 能力',
+    }
+  }
+  if (state.filter.scope === 'other') {
+    const selected = state.snapshot?.agents.find(agent => agent.id === state.filter.agent)
+    const title = selected?.name ?? '其它 Agent'
+    return {
+      eyebrow: '本机配置',
+      title,
+      description: '只读查看各 Agent 的本机配置与 Skill 目录，可把缺失的能力引入 DSH。',
+      crumb: `其它 Agent / ${selected?.name ?? '全部'}`,
+    }
+  }
+  return {
+    eyebrow: '差异视图',
+    title: '待引入',
+    description: '本机其它 Agent 已有、DSH 还没有的能力。确认后只搬运配置结构，凭据用占位符。',
+    crumb: '待引入',
+  }
+}
+
+/**
+ * Mount the page against one API.
+ * @param props - the Host Remote face.
+ * @returns the page.
+ */
+export function CapabilityHubPage({ api }: { api: HubApi }): ReactNode {
+  const [store] = useState(() => new HubStore(api))
+  const state = useSyncExternalStore(store.subscribe, store.getState, store.getState)
+  const root = useRef<HTMLDivElement | null>(null)
+  const [size, setSize] = useState<ChSize>('wide')
+  const [hint] = useState(keyHint)
+
+  useEffect(() => {
+    ensureStyles()
+    store.start()
+    return () => store.dispose()
+  }, [store])
+
+  useEffect(() => {
+    const node = root.current
+    if (node === null) return
+    const measure = (): void => {
+      const width = node.getBoundingClientRect().width
+      setSize(width <= 520 ? 'small' : width <= 860 ? 'narrow' : width <= 1180 ? 'medium' : 'wide')
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        store.focusSearch()
+        return
+      }
+      if (event.key === 'Escape') store.escape()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [store])
+
+  const snapshot = state.snapshot
+  const visible = selectVisible(state)
+  const stats = selectStats(state)
+  const copy = pageCopy(state)
+  const missing = snapshot?.bridgeMissingCount ?? 0
+  const warnings = snapshot?.warnings ?? []
+  const bridge = state.filter.scope === 'bridge'
+
+  return (
+    <div className="dsh-capability-hub" ref={root} data-ch-size={size}>
+      <div className="ch-app">
+        <Sidebar state={state} store={store} />
+        <main className="ch-main">
+          <div className="ch-topbar">
+            <div className="ch-crumb">
+              <span>设置</span>
+              <Icon name="down" size={12} />
+              <b>{copy.crumb}</b>
+            </div>
+            <div className="ch-top-actions">
+              <label className="ch-searchbox">
+                <Icon name="search" />
+                <input
+                  data-ch-search
+                  value={state.queryDraft}
+                  placeholder="搜索能力、工具、来源…"
+                  aria-label="搜索"
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => store.setQuery(event.target.value)}
+                />
+                <kbd>{hint}</kbd>
+              </label>
+              <button
+                type="button"
+                className="ch-icon-btn ch-ghost"
+                title="集成说明"
+                aria-label="集成说明"
+                onClick={() => store.openIntegration()}
+              >
+                <Icon name="info" />
+              </button>
+            </div>
+          </div>
+
+          <div className="ch-page-head">
+            <div>
+              <p className="ch-eyebrow">{copy.eyebrow}</p>
+              <h1>{copy.title}</h1>
+              <p className="ch-lede">{copy.description}</p>
+            </div>
+            <div className="ch-head-actions">
+              <button
+                type="button"
+                className="ch-btn"
+                disabled={snapshot === null}
+                onClick={() => {
+                  if (snapshot === null) return
+                  exportVisible(visible, state.filter.scope, state.filter.agent)
+                  store.toast(`已导出 ${visible.length} 项配置（凭据已掩码）`)
+                }}
+              >
+                <Icon name="export" />
+                导出 JSON
+              </button>
+              <button type="button" className="ch-btn ch-primary" onClick={() => store.openInstall()}>
+                <Icon name="plus" />
+                安装能力
+              </button>
+            </div>
+          </div>
+
+          {state.connection === 'offline' ? (
+            <div className="ch-errorbar">
+              <Icon name="alert" />
+              <span>本地管理 API 已断开{state.error !== null ? `：${state.error}` : ''}。仍在显示最后一次快照。</span>
+              <button type="button" className="ch-btn ch-sm" onClick={() => store.reconnect()}>重新连接</button>
+            </div>
+          ) : null}
+
+          {warnings.length > 0 ? (
+            <div className="ch-errorbar" style={{ background: 'var(--ch-amber-soft)', borderColor: '#ecd9b2', color: '#765015' }}>
+              <Icon name="alert" />
+              <span>{warnings.slice(0, 3).join(' · ')}{warnings.length > 3 ? ` · 还有 ${warnings.length - 3} 条` : ''}</span>
+            </div>
+          ) : null}
+
+          {snapshot === null ? (
+            <div className="ch-loading">
+              <div className="ch-spinner" />
+              正在读取 DSH 能力…
+            </div>
+          ) : (
+            <>
+              {state.filter.scope === 'dsh' && missing > 0 ? (
+                <div className="ch-notice">
+                  <Icon name="spark" />
+                  <div>本机其它 Agent 有 <b>{missing} 项</b>能力尚未装到 DSH。</div>
+                  <button type="button" className="ch-btn ch-sm" onClick={() => store.setScope('bridge')}>
+                    查看待引入
+                    <Icon name="down" />
+                  </button>
+                </div>
+              ) : null}
+
+              <div className="ch-stats">
+                {stats.map(card => (
+                  <div className="ch-stat" key={card.label}>
+                    <div className="ch-label">{card.label}</div>
+                    <div className="ch-num">{card.value}</div>
+                    <div className={card.tone.length > 0 ? `ch-sub ch-${card.tone}` : 'ch-sub'}>{card.sub}</div>
+                  </div>
+                ))}
+              </div>
+
+              <Toolbar state={state} store={store} visible={visible} />
+
+              {visible.length === 0 ? (
+                <div className="ch-empty">
+                  <div className="ch-em-ico"><Icon name="search" /></div>
+                  <h3>没有匹配的能力</h3>
+                  <p>换个关键词，或清空筛选条件再试。</p>
+                  <button type="button" className="ch-btn ch-sm" onClick={() => store.clearFilters()}>
+                    清空筛选
+                  </button>
+                </div>
+              ) : (
+                <div className={state.listView === 'grid' ? 'ch-cards ch-grid' : 'ch-cards'}>
+                  {visible.map(item => (
+                    <CapabilityCard
+                      key={`${item.key}:${item.owner}`}
+                      item={item}
+                      agents={snapshot.agents}
+                      store={store}
+                      bridgeMissing={bridge}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </main>
+      </div>
+
+      <Portal size={size}>
+        <Scrim state={state} store={store} />
+        <Drawer state={state} store={store} />
+        <DialogHost state={state} store={store} />
+        <Toasts state={state} store={store} />
+      </Portal>
+    </div>
+  )
+}

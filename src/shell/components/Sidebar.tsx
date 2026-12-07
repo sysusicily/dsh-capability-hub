@@ -1,0 +1,139 @@
+/**
+ * The 236px in-page sidebar: brand, three views, agent sub-navigation, tools
+ * and the connection footer. Every count is recomputed from the live snapshot.
+ */
+import type { CSSProperties, ReactNode } from 'react'
+import type { AgentId } from '../../shared/types.js'
+import { Icon } from '../icons.js'
+import type { HubState, HubStore } from '../store.js'
+import { inDsh } from '../view.js'
+/** Package version shown by the chip; kept in step with package.json. */
+const VERSION = 'capability-hub v0.1.0'
+
+/**
+ * One sidebar.
+ * @param props - live state and actions.
+ * @returns the panel.
+ */
+export function Sidebar({ state, store }: { state: HubState; store: HubStore }): ReactNode {
+  const snapshot = state.snapshot
+  const items = snapshot?.items ?? []
+  const agents = snapshot?.agents ?? []
+  const dshCount = items.filter(inDsh).length
+  const externalCount = items.reduce(
+    (total, item) => total + item.installedScopes.filter(scope => scope !== 'dsh').length,
+    0,
+  )
+  const bridgeCount = snapshot?.bridgeMissingCount ?? 0
+  const others = agents.filter(agent => agent.id !== 'dsh')
+
+  const liveLabel = state.connection === 'live'
+    ? '本地管理 API 已连接'
+    : state.connection === 'connecting'
+      ? '正在连接本地管理 API'
+      : '本地管理 API 已断开'
+
+  const openAgent = (id: AgentId | 'all'): void => {
+    if (state.filter.scope !== 'other') store.setScope('other')
+    store.setAgent(id)
+  }
+
+  return (
+    <aside className="ch-sidebar" aria-label="能力视图">
+      <div className="ch-brand">
+        <div className="ch-mark"><Icon name="hub" size={18} /></div>
+        <div>
+          <b>Capability Hub</b>
+          <small>MCP · Skill 统一管理</small>
+        </div>
+      </div>
+      <div className="ch-nav-label">能力视图</div>
+      <nav className="ch-nav" aria-label="能力视图">
+        <button
+          type="button"
+          className={state.filter.scope === 'dsh' ? 'ch-nav-item active' : 'ch-nav-item'}
+          onClick={() => store.setScope('dsh')}
+        >
+          <Icon name="terminal" />
+          DSH 能力
+          <span className="ch-count">{dshCount}</span>
+        </button>
+        <button
+          type="button"
+          className={state.filter.scope === 'other' ? 'ch-nav-item active open' : 'ch-nav-item'}
+          aria-expanded={state.filter.scope === 'other'}
+          onClick={() => store.setScope('other')}
+        >
+          <Icon name="grid" />
+          其它 Agent
+          <span className="ch-count">{externalCount}</span>
+          <Icon name="down" className="ch-caret" />
+        </button>
+        {state.filter.scope === 'other' ? (
+          <div className="ch-subnav" aria-label="Agent 过滤">
+            <button
+              type="button"
+              className={state.filter.agent === 'all' ? 'active' : ''}
+              onClick={() => openAgent('all')}
+            >
+              全部
+            </button>
+            {others.map(agent => (
+              <button
+                key={agent.id}
+                type="button"
+                className={state.filter.agent === agent.id ? 'active' : ''}
+                disabled={!agent.available}
+                title={agent.available ? agent.root : `${agent.name} 的本机配置未检测到`}
+                onClick={() => openAgent(agent.id)}
+              >
+                <i className="ch-dot" style={{ '--ch-agent': agent.color } as CSSProperties} />
+                {agent.name}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <button
+          type="button"
+          className={state.filter.scope === 'bridge' ? 'ch-nav-item active' : 'ch-nav-item'}
+          onClick={() => store.setScope('bridge')}
+        >
+          <Icon name="bridge" />
+          待引入
+          <span className="ch-count">{bridgeCount}</span>
+        </button>
+      </nav>
+      <div className="ch-nav-label">工具</div>
+      <button type="button" className="ch-nav-item" onClick={() => store.openActivity()}>
+        <Icon name="clock" />
+        操作记录
+      </button>
+      <button type="button" className="ch-nav-item" onClick={() => store.openIntegration()}>
+        <Icon name="code" />
+        集成说明
+      </button>
+      <div className="ch-side-foot">
+        <div className="ch-plugin-chip">
+          <Icon name="bolt" />
+          <div>
+            <b>{VERSION}</b>
+            <br />
+            web profile · 仅本机可见
+          </div>
+        </div>
+        <div className={state.connection === 'live' ? 'ch-live' : 'ch-live off'} title={state.error ?? undefined}>
+          <i />
+          {liveLabel}
+        </div>
+        {state.snapshot?.profilePatchPath !== undefined ? (
+          <div className="ch-plugin-chip" style={{ marginTop: 8 }} title={state.snapshot.profilePatchPath}>
+            <Icon name="clip" />
+            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {state.snapshot.profilePatchPath}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </aside>
+  )
+}

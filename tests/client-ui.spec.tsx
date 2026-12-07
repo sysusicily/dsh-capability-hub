@@ -1,0 +1,292 @@
+// @vitest-environment happy-dom
+/**
+ * Client component tests: cards keep read-only controls visible but disabled,
+ * the drawer renders real tabs and the dsh-only matrix, dialogs pin the target
+ * to DSH, and toasts expose the undo action.
+ */
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CapabilityCard } from '../src/shell/components/CapabilityCard.js'
+import { Drawer } from '../src/shell/components/Drawer.js'
+import { DialogHost, Toasts } from '../src/shell/components/Dialogs.js'
+import type { HubState, HubStore } from '../src/shell/store.js'
+import { DEFAULT_FILTER } from '../src/shared/filter.js'
+import { READ_ONLY_HINT, DSH_ONLY_HINT } from '../src/shell/view.js'
+import type { AgentView, CapabilityItem, HubSnapshot } from '../src/shared/types.js'
+
+afterEach(() => cleanup())
+
+const dsh: AgentView = {
+  id: 'dsh', name: 'DeepSeek Harness', short: 'DSH', color: '#0e6b60', sub: '当前 profile',
+  root: 'cordis.patch.yml', writable: true, available: true,
+}
+const cursor: AgentView = {
+  id: 'cursor', name: 'Cursor', short: 'CU', color: '#3a5d94', sub: '~/.cursor',
+  root: '~/.cursor/mcp.json', writable: false, available: true,
+}
+
+function item(patch: Partial<CapabilityItem> = {}): CapabilityItem {
+  return {
+    key: 'mcp:github',
+    kind: 'mcp',
+    name: 'GitHub',
+    description: 'GitHub MCP server',
+    status: 'connected',
+    source: 'user-dsh',
+    sourceLabel: 'DSH · Profile Patch',
+    owner: 'dsh',
+    target: 'npx server',
+    transport: 'stdio',
+    tools: [{ name: 'search', description: 'search' }, { name: 'issues', description: 'issues' }],
+    toolCount: 2,
+    toolCountKnown: true,
+    redactedFields: [],
+    needsCredential: false,
+    installedScopes: ['dsh', 'cursor'],
+    managed: { canEdit: true, canToggle: true, canRestart: true, canRemove: true },
+    ...patch,
+  }
+}
+
+function snapshot(items: CapabilityItem[]): HubSnapshot {
+  return {
+    revision: 'r', generatedAt: 1, agents: [dsh, cursor], items, activity: [],
+    bridgeMissingCount: 0, warnings: [], credentialsAvailable: true,
+  }
+}
+
+function state(patch: Partial<HubState> = {}): HubState {
+  return {
+    snapshot: snapshot([item()]),
+    connection: 'live',
+    error: null,
+    filter: DEFAULT_FILTER,
+    queryDraft: '',
+    listView: 'list',
+    selectedKey: null,
+    drawerOpen: false,
+    drawerTab: 'overview',
+    modal: null,
+    installTab: 'paste',
+    pending: new Set(),
+    toasts: [],
+    ...patch,
+  }
+}
+
+function store(): HubStore {
+  return {
+    openItem: vi.fn(),
+    toggle: vi.fn(async () => {}),
+    restart: vi.fn(async () => {}),
+    openUninstall: vi.fn(),
+    installKey: vi.fn(async () => {}),
+    installAll: vi.fn(async () => {}),
+    undo: vi.fn(async () => {}),
+    closeDrawer: vi.fn(),
+    setDrawerTab: vi.fn(),
+    closeModal: vi.fn(),
+    confirmRemove: vi.fn(async () => {}),
+    setInstallTab: vi.fn(),
+    toast: vi.fn(),
+    parseMcpConfig: vi.fn(async () => ({ token: 't', items: [], warnings: [] })),
+    listCatalog: vi.fn(async () => []),
+    installParsed: vi.fn(async () => {}),
+    installSkill: vi.fn(async () => {}),
+    mcpDraft: vi.fn(async () => ({
+      name: 'GitHub', transport: 'stdio' as const,
+      config: { command: 'npx', args: ['server'], env: { TOKEN: '${credential:CH_GITHUB_ENV_TOKEN}' } },
+      credentialFields: ['env.TOKEN'], hasStoredSecrets: false,
+    })),
+    updateMcp: vi.fn(async () => {}),
+    skillContent: vi.fn(async () => ({ name: 'x', description: '', markdown: '# x', truncated: false })),
+  } as unknown as HubStore
+}
+
+describe('CapabilityCard', () => {
+  it('shows scope chips but disables every third-party write control', () => {
+    const actions = store()
+    const externalOnly = item({
+      key: 'mcp:linear', name: 'Linear', owner: 'cursor', installedScopes: ['cursor'],
+      status: 'configured', managed: { canEdit: false, canToggle: false, canRestart: false, canRemove: false, readOnlyReason: 'external' },
+    })
+    render(<CapabilityCard item={externalOnly} agents={[dsh, cursor]} store={actions} bridgeMissing={false} />)
+    expect(screen.getByRole('button', { name: '查看 Linear 详情' })).toBeTruthy()
+    const readonly = screen.getAllByTitle(READ_ONLY_HINT)
+    expect(readonly.length).toBeGreaterThanOrEqual(1)
+    for (const button of readonly) expect((button as HTMLButtonElement).disabled).toBe(true)
+    const toggle = screen.getByRole('switch', { name: '启用 Linear' })
+    expect((toggle as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '重启 Linear' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '卸载 Linear' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('wires DSH toggle, restart, uninstall and Enter to the store', () => {
+    const actions = store()
+    render(<CapabilityCard item={item()} agents={[dsh, cursor]} store={actions} bridgeMissing={false} />)
+    fireEvent.click(screen.getByRole('switch', { name: '停用 GitHub' }))
+    expect(actions.toggle).toHaveBeenCalledWith('mcp:github')
+    fireEvent.click(screen.getByRole('button', { name: '重启 GitHub' }))
+    expect(actions.restart).toHaveBeenCalledWith(expect.objectContaining({ key: 'mcp:github' }))
+    fireEvent.click(screen.getByRole('button', { name: '卸载 GitHub' }))
+    expect(actions.openUninstall).toHaveBeenCalledWith('mcp:github')
+    fireEvent.keyDown(screen.getByRole('button', { name: '查看 GitHub 详情' }), { key: 'Enter' })
+    expect(actions.openItem).toHaveBeenCalledWith('mcp:github')
+  })
+
+  it('offers 引入 only for missing external items in the bridge view', () => {
+    const actions = store()
+    const externalOnly = item({
+      key: 'mcp:linear', name: 'Linear', owner: 'cursor', installedScopes: ['cursor'], status: 'configured',
+    })
+    render(<CapabilityCard item={externalOnly} agents={[dsh, cursor]} store={actions} bridgeMissing />)
+    fireEvent.click(screen.getByRole('button', { name: '引入' }))
+    expect(actions.installKey).toHaveBeenCalledWith('mcp:linear')
+  })
+
+  it('shows the synced badge for DSH-installed items in the bridge view', () => {
+    render(<CapabilityCard item={item()} agents={[dsh, cursor]} store={store()} bridgeMissing />)
+    expect(screen.getByText('已同步到 DSH')).toBeTruthy()
+  })
+})
+
+describe('Drawer', () => {
+  it('renders MCP tabs, real tool count and the read-only matrix', () => {
+    const actions = store()
+    const current = state({ selectedKey: 'mcp:github', drawerOpen: true })
+    const { unmount } = render(<Drawer state={current} store={actions} />)
+    expect(screen.getByRole('dialog', { name: '能力详情' })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: '工具 (2)' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: '配置' }))
+    expect(actions.setDrawerTab).toHaveBeenCalledWith('config')
+    fireEvent.click(screen.getByRole('tab', { name: '安装范围' }))
+    expect(actions.setDrawerTab).toHaveBeenCalledWith('scope')
+    unmount()
+
+    const scope = state({ selectedKey: 'mcp:github', drawerOpen: true, drawerTab: 'scope' })
+    render(<Drawer state={scope} store={actions} />)
+    expect(screen.getByText('Cursor')).toBeTruthy()
+    const readonly = screen.getAllByRole('button', { name: READ_ONLY_HINT })
+    expect(readonly.length).toBe(1)
+    expect((readonly[0] as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('renders an editable form for inserted MCP rows and saves it', async () => {
+    const actions = store()
+    const current = state({ selectedKey: 'mcp:github', drawerOpen: true, drawerTab: 'config' })
+    render(<Drawer state={current} store={actions} />)
+
+    const command = await screen.findByDisplayValue('npx')
+    expect((command as HTMLInputElement).value).toBe('npx')
+    expect((await screen.findByDisplayValue('server')) as HTMLTextAreaElement).toBeTruthy()
+    expect(screen.getByText(/凭据字段 env\.TOKEN/)).toBeTruthy()
+
+    fireEvent.change(command, { target: { value: 'node' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
+    await waitFor(() => expect(actions.updateMcp).toHaveBeenCalled())
+    expect(actions.updateMcp).toHaveBeenCalledWith('GitHub', expect.objectContaining({
+      name: 'GitHub', transport: 'stdio', command: 'node', args: ['server'],
+      env: { TOKEN: '${credential:CH_GITHUB_ENV_TOKEN}' },
+    }))
+  })
+
+  it('renders Skill tabs and loads the definition', async () => {
+    const actions = store()
+    const skill = item({
+      key: 'skill:review', kind: 'skill', name: 'Review', status: 'enabled', tools: [],
+      skill: { modelInvocable: true, userInvocable: false, source: 'user-dsh' },
+      managed: { canEdit: false, canToggle: true, canRestart: true, canRemove: true },
+    })
+    const current = state({
+      snapshot: snapshot([skill]),
+      selectedKey: skill.key,
+      drawerOpen: true,
+      drawerTab: 'config',
+    })
+    render(<Drawer state={current} store={actions} />)
+    expect(screen.queryByRole('tab', { name: /工具/ })).toBeNull()
+    expect(screen.getByRole('tab', { name: '定义' })).toBeTruthy()
+    expect((screen.getByRole('button', { name: '重启' }) as HTMLButtonElement).disabled).toBe(false)
+    await waitFor(() => { expect(actions.skillContent).toHaveBeenCalledWith('Review') })
+    expect(await screen.findByText((_, element) => element?.tagName === 'PRE' && element.textContent?.includes('# x') === true)).toBeTruthy()
+  })
+})
+
+describe('Dialogs', () => {
+  it('pins the install target to DSH and keeps the four sources', () => {
+    const actions = store()
+    render(<DialogHost state={state({ modal: { kind: 'install' } })} store={actions} />)
+    expect(screen.getByRole('dialog', { name: '安装能力' })).toBeTruthy()
+    const target = screen.getByLabelText('安装目标（固定为 DeepSeek Harness）') as HTMLSelectElement
+    expect(target.value).toBe('dsh')
+    expect(target.disabled).toBe(true)
+    expect(screen.getAllByText(DSH_ONLY_HINT).length).toBeGreaterThanOrEqual(1)
+    for (const label of ['粘贴配置', '本机发现', 'Skill 来源', '内置索引']) {
+      expect(screen.getByRole('tab', { name: label })).toBeTruthy()
+    }
+    fireEvent.click(screen.getByRole('tab', { name: '内置索引' }))
+    expect(actions.setInstallTab).toHaveBeenCalledWith('catalog')
+  })
+
+  it('shows an empty preview when pasted text has no servers', async () => {
+    const actions = store()
+    render(<DialogHost state={state({ modal: { kind: 'install' } })} store={actions} />)
+    const textarea = screen.getByPlaceholderText(/\{ "mcpServers"/) as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: 'not a config' } })
+    await waitFor(() => { expect(actions.parseMcpConfig).toHaveBeenCalledWith('not a config') })
+    expect(await screen.findByText('未识别到 MCP 配置。请检查格式后重新粘贴。')).toBeTruthy()
+    expect((screen.getByRole('button', { name: /安装所选/ }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('confirms uninstall and explains the impact', () => {
+    const actions = store()
+    render(<DialogHost state={state({ modal: { kind: 'uninstall', key: 'mcp:github' } })} store={actions} />)
+    expect(screen.getByRole('dialog', { name: '卸载能力' })).toBeTruthy()
+    expect(screen.getByText(/当前在 2 个 Agent 中安装/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
+    expect(actions.confirmRemove).toHaveBeenCalled()
+  })
+
+  it('explains main mount and the dsh-only boundary', () => {
+    render(<DialogHost state={state({ modal: { kind: 'integration' } })} store={store()} />)
+    expect(screen.getByRole('dialog', { name: '集成说明' })).toBeTruthy()
+    expect(screen.getByText(/main/)).toBeTruthy()
+    expect(screen.getAllByText(/只读/).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('renders the activity log and its empty state', () => {
+    const { unmount } = render(<DialogHost state={state({ modal: { kind: 'activity' } })} store={store()} />)
+    expect(screen.getByRole('dialog', { name: '操作记录' })).toBeTruthy()
+    expect(screen.getByText('还没有操作')).toBeTruthy()
+    unmount()
+
+    const withActivity = state({
+      modal: { kind: 'activity' },
+      snapshot: {
+        ...snapshot([]),
+        activity: [{ id: 'a1', at: Date.now(), action: 'install', text: '安装 MCP 服务「GitHub」', undoable: true }],
+      },
+    })
+    render(<DialogHost state={withActivity} store={store()} />)
+    expect(screen.getByText('安装 MCP 服务「GitHub」')).toBeTruthy()
+    expect(screen.getByText('可撤销')).toBeTruthy()
+  })
+})
+
+describe('Toasts', () => {
+  it('exposes undo only when the Host supplied a token', () => {
+    const actions = store()
+    const current = state({
+      toasts: [
+        { id: 1, text: '已移除', tone: 'ok', undoToken: 'u1', expiresAt: Date.now() + 5000 },
+        { id: 2, text: '失败原因', tone: 'error', expiresAt: Date.now() + 5000 },
+      ],
+    })
+    render(<Toasts state={current} store={actions} />)
+    expect(screen.getByText('已移除')).toBeTruthy()
+    expect(screen.getByText('失败原因')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '撤销' }))
+    expect(actions.undo).toHaveBeenCalledWith(1)
+    expect(screen.getAllByRole('button', { name: '撤销' })).toHaveLength(1)
+  })
+})
