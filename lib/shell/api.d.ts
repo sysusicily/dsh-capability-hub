@@ -5,7 +5,7 @@
  * message the toast layer can show.
  */
 import type { RemoteResult, TypertRemoteNamespace } from '@deepseek-ai/dsh-typert-protocol';
-import type { BulkImportResult, CatalogItem, HubSnapshot, InstallResult, McpEditDraft, MutationResult, ParsedMcpPreview, ProbeView, SkillContentView, SkillInstallInput, UndoResult } from '../shared/types.js';
+import type { BulkImportResult, CatalogItem, HubSnapshot, InstallResult, McpEditDraft, MutationResult, ParsedMcpPreview, ProbeView, SkillArchiveInstallInput, SkillContentView, SkillInstallInput, UndoResult } from '../shared/types.js';
 /** One Remote face as the mounted namespace exposes it. */
 export type CapabilityHubFace = TypertRemoteNamespace<'capabilityHub'>;
 /** A failed Remote call, preserving the Host error code. */
@@ -35,6 +35,7 @@ export interface HubApi {
     probeMcp(name: string): Promise<ProbeView>;
     getMcpDraft(name: string): Promise<McpEditDraft>;
     installSkill(input: SkillInstallInput): Promise<InstallResult>;
+    installSkillArchive(input: SkillArchiveInstallInput): Promise<InstallResult>;
     removeSkill(name: string): Promise<MutationResult>;
     setSkillEnabled(name: string, enabled: boolean): Promise<MutationResult>;
     restartSkill(name: string): Promise<MutationResult>;

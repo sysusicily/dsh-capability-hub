@@ -75,14 +75,6 @@ function extraMcpFiles(ctx: AgentContext, id: AgentId): McpSource[] {
   return mergeExtra(ctx, id, 'mcp').map(mcpFile)
 }
 
-const platform = process.platform
-
-const vscodeUserConfig = (home: string): string => {
-  if (platform === 'darwin') return join(home, 'Library/Application Support/Code/User/mcp.json')
-  if (platform === 'win32') return join(process.env.APPDATA ?? join(home, 'AppData/Roaming'), 'Code/User/mcp.json')
-  return join(home, '.config/Code/User/mcp.json')
-}
-
 const claude: AgentDefinition = {
   id: 'claude',
   name: 'Claude Code',
@@ -157,6 +149,7 @@ const codex: AgentDefinition = {
     // Codex keeps MCP servers beside models and TUI settings in one config file.
     sharedFile(join(ctx.home, '.codex/config.toml')),
     sharedFile(join(ctx.home, '.config/codex/config.toml')),
+    sharedFile(join(ctx.cwd, '.codex/config.toml')),
     ...extraMcpFiles(ctx, 'codex'),
   ],
   skillRoots: (ctx) => [join(ctx.home, '.codex/skills'), ...mergeExtra(ctx, 'codex', 'skills')],
@@ -172,41 +165,310 @@ const opencode: AgentDefinition = {
   format: 'json',
   mcpFiles: (ctx) => [
     // OpenCode's config carries plugins too, so MCP is only one of its sections.
+    // `.jsonc` wins when both exist; the scanner folds duplicate server names.
+    sharedFile(join(ctx.home, '.config/opencode/opencode.jsonc')),
     sharedFile(join(ctx.home, '.config/opencode/opencode.json')),
+    sharedFile(join(ctx.cwd, 'opencode.jsonc')),
     sharedFile(join(ctx.cwd, 'opencode.json')),
+    sharedFile(join(ctx.cwd, '.opencode/opencode.jsonc')),
+    sharedFile(join(ctx.cwd, '.opencode/opencode.json')),
     ...extraMcpFiles(ctx, 'opencode'),
   ],
   skillRoots: (ctx) => [join(ctx.home, '.config/opencode/skills'), ...mergeExtra(ctx, 'opencode', 'skills')],
   rootLabel: (ctx) => join(ctx.home, '.config/opencode/opencode.json'),
 }
 
-const vscode: AgentDefinition = {
-  id: 'vscode',
-  name: 'VS Code',
-  short: 'VS',
-  color: '#3f6f9c',
-  sub: 'User/mcp.json',
-  format: 'json',
-  mcpFiles: (ctx) => [mcpFile(vscodeUserConfig(ctx.home)), mcpFile(join(ctx.cwd, '.vscode/mcp.json')), ...extraMcpFiles(ctx, 'vscode')],
-  skillRoots: (ctx) => [...mergeExtra(ctx, 'vscode', 'skills')],
-  rootLabel: (ctx) => vscodeUserConfig(ctx.home),
+/** %APPDATA% on Windows, ~/.config elsewhere. */
+function configDir(home: string, ...parts: string[]): string {
+  const base = process.platform === 'win32'
+    ? (process.env.APPDATA ?? join(home, 'AppData/Roaming'))
+    : join(home, '.config')
+  return join(base, ...parts)
 }
 
-const windsurf: AgentDefinition = {
-  id: 'windsurf',
-  name: 'Windsurf',
-  short: 'WS',
-  color: '#2f7d78',
-  sub: '~/.codeium/windsurf',
+const antigravity: AgentDefinition = {
+  id: 'antigravity',
+  name: 'Antigravity',
+  short: 'AG',
+  color: '#5b6ee1',
+  sub: '~/.gemini/config',
   format: 'json',
-  mcpFiles: (ctx) => [mcpFile(join(ctx.home, '.codeium/windsurf/mcp_config.json')), ...extraMcpFiles(ctx, 'windsurf')],
-  skillRoots: (ctx) => [...mergeExtra(ctx, 'windsurf', 'skills')],
-  rootLabel: (ctx) => join(ctx.home, '.codeium/windsurf/mcp_config.json'),
+  mcpFiles: (ctx) => [
+    mcpFile(join(ctx.home, '.gemini/config/mcp_config.json')),
+    mcpFile(join(ctx.cwd, '.agents/mcp_config.json')),
+    ...extraMcpFiles(ctx, 'antigravity'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.gemini/config/skills'), ...mergeExtra(ctx, 'antigravity', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.gemini/config/mcp_config.json'),
+}
+
+const gemini: AgentDefinition = {
+  id: 'gemini',
+  name: 'Gemini CLI',
+  short: 'GM',
+  color: '#3c7a9e',
+  sub: '~/.gemini',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    sharedFile(join(ctx.home, '.gemini/settings.json')),
+    sharedFile(join(ctx.cwd, '.gemini/settings.json')),
+    ...extraMcpFiles(ctx, 'gemini'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.gemini/skills'), join(ctx.cwd, '.gemini/skills'), ...mergeExtra(ctx, 'gemini', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.gemini/settings.json'),
+}
+
+const openclaw: AgentDefinition = {
+  id: 'openclaw',
+  name: 'OpenClaw',
+  short: 'OW',
+  color: '#c45c26',
+  sub: '~/.openclaw',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    // The file is JSON5 and holds channels and agents beside mcp.servers.
+    sharedFile(join(ctx.home, '.openclaw/openclaw.json')),
+    ...extraMcpFiles(ctx, 'openclaw'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.openclaw/skills'), ...mergeExtra(ctx, 'openclaw', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.openclaw/openclaw.json'),
+}
+
+const copilot: AgentDefinition = {
+  id: 'copilot',
+  name: 'GitHub Copilot CLI',
+  short: 'CP',
+  color: '#57606a',
+  sub: '~/.copilot',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    mcpFile(join(ctx.home, '.copilot/mcp-config.json')),
+    mcpFile(join(ctx.cwd, '.github/mcp.json')),
+    ...extraMcpFiles(ctx, 'copilot'),
+  ],
+  skillRoots: (ctx) => [...mergeExtra(ctx, 'copilot', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.copilot/mcp-config.json'),
+}
+
+const kiro: AgentDefinition = {
+  id: 'kiro',
+  name: 'Kiro',
+  short: 'KR',
+  color: '#8b5e3c',
+  sub: '~/.kiro',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    mcpFile(join(ctx.home, '.kiro/settings/mcp.json')),
+    mcpFile(join(ctx.cwd, '.kiro/settings/mcp.json')),
+    ...extraMcpFiles(ctx, 'kiro'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.kiro/skills'), join(ctx.cwd, '.kiro/skills'), ...mergeExtra(ctx, 'kiro', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.kiro/settings/mcp.json'),
+}
+
+const droid: AgentDefinition = {
+  id: 'droid',
+  name: 'Factory Droid',
+  short: 'FD',
+  color: '#3d6b4f',
+  sub: '~/.factory',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    mcpFile(join(ctx.home, '.factory/mcp.json')),
+    mcpFile(join(ctx.cwd, '.factory/mcp.json')),
+    ...extraMcpFiles(ctx, 'droid'),
+  ],
+  skillRoots: (ctx) => [...mergeExtra(ctx, 'droid', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.factory/mcp.json'),
+}
+
+const cline: AgentDefinition = {
+  id: 'cline',
+  name: 'Cline CLI',
+  short: 'CN',
+  color: '#0e8a7d',
+  sub: '~/.cline',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    mcpFile(join(ctx.home, '.cline/data/settings/cline_mcp_settings.json')),
+    ...extraMcpFiles(ctx, 'cline'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.cline/skills'), join(ctx.cwd, '.cline/skills'), ...mergeExtra(ctx, 'cline', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.cline/data/settings/cline_mcp_settings.json'),
+}
+
+const crush: AgentDefinition = {
+  id: 'crush',
+  name: 'Crush',
+  short: 'CR',
+  color: '#c26b8a',
+  sub: '~/.config/crush',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    sharedFile(join(ctx.home, '.config/crush/crush.json')),
+    sharedFile(join(ctx.home, '.config/crush/crushrc')),
+    sharedFile(join(ctx.cwd, 'crush.json')),
+    sharedFile(join(ctx.cwd, '.crush.json')),
+    sharedFile(join(ctx.cwd, '.crushrc')),
+    ...extraMcpFiles(ctx, 'crush'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.config/crush/skills'), join(ctx.cwd, '.crush/skills'), ...mergeExtra(ctx, 'crush', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.config/crush/crush.json'),
+}
+
+const amp: AgentDefinition = {
+  id: 'amp',
+  name: 'Amp',
+  short: 'AM',
+  color: '#5c6bc0',
+  sub: '~/.config/amp',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    sharedFile(configDir(ctx.home, 'amp/settings.json')),
+    sharedFile(join(ctx.cwd, '.amp/settings.json')),
+    ...extraMcpFiles(ctx, 'amp'),
+  ],
+  skillRoots: (ctx) => [...mergeExtra(ctx, 'amp', 'skills')],
+  rootLabel: (ctx) => configDir(ctx.home, 'amp/settings.json'),
+}
+
+const junie: AgentDefinition = {
+  id: 'junie',
+  name: 'Junie',
+  short: 'JN',
+  color: '#c4476a',
+  sub: '~/.junie',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    mcpFile(join(ctx.home, '.junie/mcp/mcp.json')),
+    mcpFile(join(ctx.cwd, '.junie/mcp/mcp.json')),
+    ...extraMcpFiles(ctx, 'junie'),
+  ],
+  skillRoots: (ctx) => [...mergeExtra(ctx, 'junie', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.junie/mcp/mcp.json'),
+}
+
+const grok: AgentDefinition = {
+  id: 'grok',
+  name: 'Grok Build',
+  short: 'GK',
+  color: '#3d3a36',
+  sub: '~/.grok',
+  format: 'toml',
+  mcpFiles: (ctx) => [
+    sharedFile(join(ctx.home, '.grok/config.toml')),
+    sharedFile(join(ctx.cwd, '.grok/config.toml')),
+    ...extraMcpFiles(ctx, 'grok'),
+  ],
+  skillRoots: (ctx) => [...mergeExtra(ctx, 'grok', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.grok/config.toml'),
+}
+
+const vibe: AgentDefinition = {
+  id: 'vibe',
+  name: 'Mistral Vibe',
+  short: 'MV',
+  color: '#d4783a',
+  sub: '~/.vibe',
+  format: 'toml',
+  mcpFiles: (ctx) => [
+    sharedFile(join(ctx.home, '.vibe/config.toml')),
+    sharedFile(join(ctx.cwd, '.vibe/config.toml')),
+    ...extraMcpFiles(ctx, 'vibe'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.vibe/skills'), join(ctx.cwd, '.vibe/skills'), ...mergeExtra(ctx, 'vibe', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.vibe/config.toml'),
+}
+
+const kilo: AgentDefinition = {
+  id: 'kilo',
+  name: 'Kilo Code',
+  short: 'KO',
+  color: '#6b7c3a',
+  sub: '~/.config/kilo',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    sharedFile(join(ctx.home, '.config/kilo/kilo.jsonc')),
+    sharedFile(join(ctx.home, '.config/kilo/kilo.json')),
+    sharedFile(join(ctx.cwd, '.kilo/kilo.jsonc')),
+    sharedFile(join(ctx.cwd, '.kilo/kilo.json')),
+    sharedFile(join(ctx.cwd, 'kilo.jsonc')),
+    sharedFile(join(ctx.cwd, 'kilo.json')),
+    ...extraMcpFiles(ctx, 'kilo'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.kilo/skills'), join(ctx.cwd, '.kilo/skills'), ...mergeExtra(ctx, 'kilo', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.config/kilo/kilo.json'),
+}
+
+const qwen: AgentDefinition = {
+  id: 'qwen',
+  name: 'Qwen Code',
+  short: 'QW',
+  color: '#5a4a9a',
+  sub: '~/.qwen',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    sharedFile(join(ctx.home, '.qwen/settings.json')),
+    sharedFile(join(ctx.cwd, '.qwen/settings.json')),
+    ...extraMcpFiles(ctx, 'qwen'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.qwen/skills'), join(ctx.cwd, '.qwen/skills'), ...mergeExtra(ctx, 'qwen', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.qwen/settings.json'),
+}
+
+const kimi: AgentDefinition = {
+  id: 'kimi',
+  name: 'Kimi Code',
+  short: 'KM',
+  color: '#1f4b99',
+  sub: '~/.kimi-code',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    mcpFile(join(ctx.home, '.kimi-code/mcp.json')),
+    mcpFile(join(ctx.cwd, '.kimi-code/mcp.json')),
+    ...extraMcpFiles(ctx, 'kimi'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.kimi-code/skills'), join(ctx.cwd, '.kimi-code/skills'), ...mergeExtra(ctx, 'kimi', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.kimi-code/mcp.json'),
+}
+
+const trae: AgentDefinition = {
+  id: 'trae',
+  name: 'Trae',
+  short: 'TR',
+  color: '#2b6cb0',
+  sub: '~/.trae',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    mcpFile(join(ctx.cwd, '.trae/mcp.json')),
+    ...extraMcpFiles(ctx, 'trae'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.trae/skills'), join(ctx.cwd, '.trae/skills'), ...mergeExtra(ctx, 'trae', 'skills')],
+  rootLabel: (ctx) => join(ctx.cwd, '.trae/mcp.json'),
+}
+
+const qoder: AgentDefinition = {
+  id: 'qoder',
+  name: 'Qoder',
+  short: 'QD',
+  color: '#0f766e',
+  sub: '~/.qoder',
+  format: 'json',
+  mcpFiles: (ctx) => [
+    sharedFile(join(ctx.home, '.qoder/settings.json')),
+    sharedFile(join(ctx.cwd, '.qoder/settings.json')),
+    sharedFile(join(ctx.cwd, '.qoder/settings.local.json')),
+    ...extraMcpFiles(ctx, 'qoder'),
+  ],
+  skillRoots: (ctx) => [join(ctx.home, '.qoder/skills'), join(ctx.cwd, '.qoder/skills'), ...mergeExtra(ctx, 'qoder', 'skills')],
+  rootLabel: (ctx) => join(ctx.home, '.qoder/settings.json'),
 }
 
 /** Every external agent, in sidebar order; DSH is presented by the Host itself. */
 export const EXTERNAL_AGENTS: readonly AgentDefinition[] = [
-  claude, cursor, codebuddy, workbuddy, codex, opencode, vscode, windsurf,
+  claude, cursor, codebuddy, workbuddy, codex, opencode,
+  antigravity, gemini, openclaw, copilot, kiro, droid, cline, crush, amp, junie, grok, vibe, kilo,
+  qwen, kimi, trae, qoder,
 ]
 
 /** DSH's own presentation. */

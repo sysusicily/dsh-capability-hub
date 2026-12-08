@@ -25,6 +25,10 @@ const cursor: AgentView = {
   id: 'cursor', name: 'Cursor', short: 'CU', color: '#3a5d94', sub: '~/.cursor',
   root: '~/.cursor/mcp.json', writable: false, available: true,
 }
+const claude: AgentView = {
+  id: 'claude', name: 'Claude Code', short: 'CC', color: '#b2623c', sub: '~/.claude',
+  root: '~/.claude/settings.json', writable: false, available: false,
+}
 
 function item(patch: Partial<CapabilityItem> = {}): CapabilityItem {
   return {
@@ -64,6 +68,7 @@ function state(patch: Partial<HubState> = {}): HubState {
     filter: DEFAULT_FILTER,
     queryDraft: '',
     listView: 'list',
+    globalOpen: false,
     selectedKey: null,
     drawerOpen: false,
     drawerTab: 'overview',
@@ -112,21 +117,33 @@ function store(): HubStore {
 }
 
 describe('CapabilityCard', () => {
-  it('shows scope chips but disables every third-party write control', () => {
+  it('shows installed scopes and one DSH install chip, not a plus per agent', () => {
     const actions = store()
     const externalOnly = item({
       key: 'mcp:linear', name: 'Linear', owner: 'cursor', installedScopes: ['cursor'],
       status: 'configured', managed: { canEdit: false, canToggle: false, canRestart: false, canRemove: false, readOnlyReason: 'external' },
     })
-    render(<CapabilityCard item={externalOnly} agents={[dsh, cursor]} store={actions} bridgeMissing={false} />)
+    render(<CapabilityCard item={externalOnly} agents={[dsh, cursor, claude]} store={actions} bridgeMissing={false} />)
     expect(screen.getByRole('button', { name: '查看 Linear 详情' })).toBeTruthy()
-    const readonly = screen.getAllByTitle(READ_ONLY_HINT)
-    expect(readonly.length).toBeGreaterThanOrEqual(1)
-    for (const button of readonly) expect((button as HTMLButtonElement).disabled).toBe(true)
+    const install = screen.getByRole('button', { name: '安装到 DeepSeek Harness' })
+    expect((install as HTMLButtonElement).disabled).toBe(false)
+    expect(install.textContent).toBe('+ DSH')
+    const readonly = screen.getByRole('button', { name: `Cursor已安装。${READ_ONLY_HINT}` })
+    expect((readonly as HTMLButtonElement).disabled).toBe(true)
+    expect(readonly.textContent).toBe('CU')
+    expect(screen.queryByRole('button', { name: /Claude Code/ })).toBeNull()
     const toggle = screen.getByRole('switch', { name: '启用 Linear' })
     expect((toggle as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '重启 Linear' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '卸载 Linear' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('keeps a DSH-only card to the DSH chip', () => {
+    render(<CapabilityCard item={item({ installedScopes: ['dsh'] })} agents={[dsh, cursor, claude]} store={store()} bridgeMissing={false} />)
+    expect(screen.getByRole('button', { name: '从 DeepSeek Harness 卸载' }).textContent).toBe('DSH')
+    expect(screen.queryByRole('button', { name: /Cursor/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Claude Code/ })).toBeNull()
+    expect(screen.queryByText('+')).toBeNull()
   })
 
   it('wires DSH toggle, restart, uninstall and Enter to the store', () => {
@@ -204,6 +221,22 @@ describe('Drawer', () => {
     expect((readonly[0] as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('lists agents present on this machine and summarizes the rest', () => {
+    const actions = store()
+    const scope = state({
+      selectedKey: 'mcp:github',
+      drawerOpen: true,
+      drawerTab: 'scope',
+      snapshot: { ...snapshot([item({ installedScopes: ['dsh'] })]), agents: [dsh, cursor, claude] },
+    })
+    render(<Drawer state={scope} store={actions} />)
+    expect(screen.getByText('DeepSeek Harness')).toBeTruthy()
+    expect(screen.getByText('Cursor')).toBeTruthy()
+    expect(screen.getByText('未安装')).toBeTruthy()
+    expect(screen.queryByText('Claude Code')).toBeNull()
+    expect(screen.getByText('另外 1 个 Agent 在本机没有配置，不在这里列出。')).toBeTruthy()
+  })
+
   it('renders an editable form for inserted MCP rows and saves it', async () => {
     const actions = store()
     const current = state({ selectedKey: 'mcp:github', drawerOpen: true, drawerTab: 'config' })
@@ -257,7 +290,7 @@ describe('Dialogs', () => {
     for (const label of ['粘贴配置', '本机发现', '内置索引']) {
       expect(screen.getByRole('tab', { name: label })).toBeTruthy()
     }
-    expect(screen.queryByRole('tab', { name: '目录 / Git 来源' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: '本地 / 压缩包' })).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: '内置索引' }))
     expect(actions.setInstallTab).toHaveBeenCalledWith('catalog')
     fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
@@ -265,11 +298,34 @@ describe('Dialogs', () => {
   })
 
   it('offers Skill sources when installing a Skill', () => {
-    render(<DialogHost state={state({ modal: { kind: 'install' }, installKind: 'skill', installTab: 'skill' })} store={store()} />)
-    for (const label of ['目录 / Git 来源', '本机发现', '内置索引']) {
+    const actions = store()
+    render(<DialogHost state={state({ modal: { kind: 'install' }, installKind: 'skill', installTab: 'skill' })} store={actions} />)
+    for (const label of ['本地 / 压缩包', '本机发现', '内置索引']) {
       expect(screen.getByRole('tab', { name: label })).toBeTruthy()
     }
     expect(screen.queryByRole('tab', { name: '粘贴配置' })).toBeNull()
+    expect(screen.getByText('本地目录 / Git 地址 / SKILL.md 路径')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '上传压缩包' }))
+    expect(screen.getByText('点击选择或拖入压缩包')).toBeTruthy()
+    expect(screen.getByText(/支持 \.zip \/ \.tar\.gz/)).toBeTruthy()
+  })
+
+  it('keeps an archive install failure visible in the dialog until the input changes', async () => {
+    const actions = store()
+    ;(actions as unknown as { installSkillArchive: unknown }).installSkillArchive = vi.fn(async () => {
+      throw new Error('压缩包解压失败：压缩包中未找到 SKILL.md（只包含 docling），它不是 Skill 包')
+    })
+    const { container } = render(
+      <DialogHost state={state({ modal: { kind: 'install' }, installKind: 'skill', installTab: 'skill' })} store={actions} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '上传压缩包' }))
+    const input = container.ownerDocument.querySelector('input[type="file"]') as HTMLInputElement
+    const file = new File([new Uint8Array([0x1f, 0x8b, 0, 0])], 'docling-v1.6.3-darwin-arm64.tar.gz')
+    fireEvent.change(input, { target: { files: [file] } })
+    fireEvent.click(screen.getByRole('button', { name: '安装' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('它不是 Skill 包')
+    fireEvent.click(screen.getByRole('button', { name: '移除' }))
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('shows an empty preview when pasted text has no servers', async () => {

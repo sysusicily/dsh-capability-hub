@@ -16,6 +16,7 @@ src/
 │   ├── index.ts         插件装配、路径解析、生命周期
 │   ├── dsh-mcp.ts       DSH MCP 读取、补丁行 CRUD、启停、重启、探测
 │   ├── dsh-skills.ts    DSH Skill 发现、安装、停用、卸载、内容读取
+│   ├── skill-archive.ts zip / tar / tar.gz 解包与路径安全检查
 │   ├── skills-state.ts  disabled.json 与 rank-0 mask provider
 │   ├── snapshot.ts      快照折叠、去重、归属合并、revision/hash
 │   ├── remote.ts        Typert Remote 服务（命名空间 capabilityHub）
@@ -52,7 +53,7 @@ src/
 - 启动时注册 rank 0 的 `DisabledSkillProvider`，只从 `list/get` 中隐藏被停用项，并要求 `invocation: false`。
 - 文件损坏时先备份为 `disabled.json.bak-*`，再以空清单继续，并写入 warning。
 
-安装支持目录、单文件与 Git。目录安装拒绝 symlink 逃逸、超深目录、过多文件与超限总字节；失败会清理半成品。删除会移动到 `$DSH_HOME/capability-hub/skill-trash/`，撤销即移回。
+安装支持目录、单文件、Git 与上传的 zip / tar.gz / tgz / tar 压缩包。目录安装拒绝 symlink 逃逸、超深目录、过多文件与超限总字节；失败会清理半成品。压缩包在 Host 内存中解包到 `$DSH_HOME/capability-hub/tmp/`，拒绝绝对路径、`..` 穿越、链接与解压炸弹，并要求压缩包内恰好一个 `SKILL.md`；安装完成后删除临时目录。删除会移动到 `$DSH_HOME/capability-hub/skill-trash/`，撤销即移回。
 
 ### 只读互操作
 

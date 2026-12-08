@@ -3,8 +3,12 @@
  * interop scanner and the paste importer, so a server looks the same whichever
  * door it came through.
  */
+import { createRequire } from 'node:module'
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser'
 import { parse as parseToml } from 'smol-toml'
+
+// json5 is CJS (`module.exports = { parse }`). Node ESM does not expose that as a named export.
+const { parse: parseJson5 } = createRequire(import.meta.url)('json5') as typeof import('json5')
 
 /** One server, normalized to the fields the MCP manager accepts. */
 export interface NormalizedServer {
@@ -33,7 +37,7 @@ export type ConfigFormat = 'json' | 'jsonc' | 'toml'
 const HTTP_TYPES = new Set(['http', 'remote', 'streamable-http', 'streamable_http', 'sse'])
 const STDIO_TYPES = new Set(['stdio', 'local', 'command'])
 
-const CONTAINER_KEYS = ['mcpServers', 'servers', 'mcp_servers', 'mcp', 'connectors'] as const
+const CONTAINER_KEYS = ['mcpServers', 'servers', 'mcp_servers', 'mcp', 'connectors', 'amp.mcpServers'] as const
 
 /** Warning text for a document that holds no recognizable server container. */
 export const MISSING_CONTAINER_WARNING = '没有识别到 mcpServers / servers / mcp / mcp_servers 容器'
@@ -58,11 +62,15 @@ export interface ExtractOptions {
 export function parseJsonDocument(text: string): unknown {
   const errors: ParseError[] = []
   const value = parseJsonc(text, errors, { allowTrailingComma: true, disallowComments: false })
-  if (errors.length > 0) {
+  if (errors.length === 0) return value
+  try {
+    // OpenClaw writes JSON5 (unquoted keys, comments). JSONC covers the rest.
+    return parseJson5(text)
+  } catch (error) {
     const first = errors[0]
-    throw new Error(`JSON 解析失败（偏移 ${first?.offset ?? 0}）`)
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`JSON 解析失败（偏移 ${first?.offset ?? 0}）：${detail}`)
   }
-  return value
 }
 
 /**
@@ -120,15 +128,13 @@ export function normalizeServer(name: string, raw: unknown): NormalizeOutcome {
     }
   }
 
-  const url = typeof raw.url === 'string' && raw.url.trim().length > 0
-    ? raw.url.trim()
-    : typeof raw.serverUrl === 'string' && raw.serverUrl.trim().length > 0
-      ? raw.serverUrl.trim()
-      : typeof raw.endpoint === 'string' && raw.endpoint.trim().length > 0
-        ? raw.endpoint.trim()
-        : undefined
+  const httpUrl = typeof raw.httpUrl === 'string' && raw.httpUrl.trim().length > 0 ? raw.httpUrl.trim() : undefined
+  const url = httpUrl
+    ?? (typeof raw.url === 'string' && raw.url.trim().length > 0 ? raw.url.trim() : undefined)
+    ?? (typeof raw.serverUrl === 'string' && raw.serverUrl.trim().length > 0 ? raw.serverUrl.trim() : undefined)
+    ?? (typeof raw.endpoint === 'string' && raw.endpoint.trim().length > 0 ? raw.endpoint.trim() : undefined)
 
-  const transport: 'stdio' | 'streamable-http' = HTTP_TYPES.has(declaredType) || HTTP_TYPES.has(declaredTransport) || (url !== undefined && command === undefined)
+  const transport: 'stdio' | 'streamable-http' = HTTP_TYPES.has(declaredType) || HTTP_TYPES.has(declaredTransport) || httpUrl !== undefined || (url !== undefined && command === undefined)
     ? 'streamable-http'
     : STDIO_TYPES.has(declaredType)
       ? 'stdio'
@@ -151,7 +157,7 @@ export function normalizeServer(name: string, raw: unknown): NormalizeOutcome {
   const headers = stringRecord(raw.headers)
   const cwd = typeof raw.cwd === 'string' && raw.cwd.length > 0 ? raw.cwd : undefined
   const description = typeof raw.description === 'string' ? raw.description : undefined
-  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : undefined
+  const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : raw.disabled === true ? false : undefined
 
   return {
     server: {
@@ -167,6 +173,37 @@ export function normalizeServer(name: string, raw: unknown): NormalizeOutcome {
       ...(enabled === undefined ? {} : { enabled }),
     },
   }
+}
+
+function looksLikeServer(entry: unknown): boolean {
+  if (!isRecord(entry)) return false
+  return typeof entry.command === 'string'
+    || Array.isArray(entry.command)
+    || typeof entry.url === 'string'
+    || typeof entry.serverUrl === 'string'
+    || typeof entry.httpUrl === 'string'
+    || typeof entry.endpoint === 'string'
+    || typeof entry.type === 'string'
+    || typeof entry.transport === 'string'
+}
+
+/**
+ * Read an `mcp` object. OpenClaw and newer OpenCode nest servers under
+ * `mcp.servers`; older OpenCode puts each server directly under `mcp`.
+ * Sibling settings such as `timeout` are not servers.
+ */
+function collectMcpBox(box: unknown, warnings: string[]): NormalizedServer[] {
+  if (!isRecord(box)) return collectContainer(box, warnings)
+  const servers: NormalizedServer[] = []
+  if (isRecord(box.servers) || Array.isArray(box.servers)) servers.push(...collectContainer(box.servers, warnings))
+  for (const [name, entry] of Object.entries(box)) {
+    if (name === 'servers') continue
+    if (!looksLikeServer(entry)) continue
+    const outcome = normalizeServer(name, entry)
+    if ('server' in outcome) servers.push(outcome.server)
+    else warnings.push(outcome.warning)
+  }
+  return servers
 }
 
 function collectContainer(box: unknown, warnings: string[], prefix = ''): NormalizedServer[] {
@@ -222,8 +259,8 @@ export function extractServers(document: unknown, projectCwd?: string, options: 
   for (const key of CONTAINER_KEYS) {
     const box = document[key]
     if (box === undefined) continue
-    const found = collectContainer(box, warnings)
-    if (found.length > 0 || isRecord(box)) {
+    const found = key === 'mcp' ? collectMcpBox(box, warnings) : collectContainer(box, warnings)
+    if (found.length > 0 || isRecord(box) || Array.isArray(box)) {
       servers.push(...found)
       matched = true
     }

@@ -22,12 +22,130 @@ export interface ViewFilter {
   sort: 'default' | 'name' | 'status'
 }
 
+/**
+ * Whether a DSH skill is advertised in the harness `<available_skills>` catalog,
+ * and the short reason when it is not — or when a disable failed to hide it.
+ */
+export interface SkillCatalogNote {
+  /** True when the model catalog includes this skill. */
+  listed: boolean
+  /** Badge shown for an omission or for a disable that did not take effect. */
+  label?: string
+  /** One sentence beside the badge. */
+  detail?: string
+}
+
+/**
+ * Classify one DSH skill the way `dsh-tool-skill` builds `<available_skills>`:
+ * enabled and model-invocable. A preset that still publishes a masked skill
+ * stays listed. Skills that are not installed in DSH are not catalog entries.
+ * @param item - capability.
+ * @returns the catalog note, or undefined for MCP and third-party-only skills.
+ */
+export function skillCatalogNote(item: CapabilityItem): SkillCatalogNote | undefined {
+  if (item.kind !== 'skill' || item.skill === undefined || !item.installedScopes.includes('dsh')) return undefined
+  const stale = item.statusDetail?.includes('停用记录已失效') === true
+  if (item.skill.unenforced === true) {
+    return {
+      listed: true,
+      label: '停用未挡住',
+      detail: '页面记为已停用，但 Agent preset 仍发布同名技能，模型目录里仍然有它。',
+    }
+  }
+  if (item.status === 'disabled' && stale) {
+    return {
+      listed: false,
+      label: '来源已失效',
+      detail: '停用记录指向的技能已经不在注册表里，不会进入模型目录。',
+    }
+  }
+  if (item.status === 'disabled') {
+    return {
+      listed: false,
+      label: '已停用',
+      detail: '停用掩码把模型调用关掉了，不会写入 <available_skills>。',
+    }
+  }
+  if (item.skill.modelInvocable === false) {
+    return {
+      listed: false,
+      label: '模型不可调用',
+      detail: 'frontmatter 写了 disable-model-invocation，只有用户输入 /名称 时才会把正文注入上下文。',
+    }
+  }
+  if (stale) {
+    return {
+      listed: true,
+      label: '停用未生效',
+      detail: '停用记录没有挡住这项技能，模型目录里仍然有它。',
+    }
+  }
+  return { listed: true }
+}
+
 /** One statistics card. */
 export interface StatCard {
   label: string
   value: number | string
   sub: string
   tone: '' | 'good' | 'warn'
+}
+
+/**
+ * Where a DSH capability takes effect.
+ * `agent` is this agent's own skill directory plus built-in skills, and the
+ * MCP rows it wrote. `global` is the shared `~/.agents/skills` library (and
+ * inherited MCP config); the page keeps that behind a disclosure.
+ */
+export type CapabilityReach = 'agent' | 'global'
+
+/** MCP rows this agent did not write: bundle/profile layers and inherited manager config. */
+const GLOBAL_MCP_SOURCES = new Set(['profile-dsh', 'dsh-config'])
+
+/**
+ * Whether a path sits in the home-level shared skill library.
+ * `~/.agents/skills` is the directory DSH scans as `user-agents`; `~/.agents/skill`
+ * is accepted as the same library. A project `.agents/skills` does not match.
+ * @param path - skill file or directory.
+ * @returns true for the user-global agents root.
+ */
+function isUserAgentsSkillPath(path: string | undefined): boolean {
+  if (path === undefined || path.length === 0) return false
+  const normalized = path.replaceAll('\\', '/')
+  return /^(?:~|(?:[A-Za-z]:)?\/(?:Users|home)\/[^/]+|\/root)\/\.agents\/skills?(?:\/|$)/.test(normalized)
+}
+
+/**
+ * Classify one capability.
+ * A skill is global when the registry marks it `user-agents` or its path is
+ * under `~/.agents/skills`. Built-in skills and skills from the agent's own
+ * roots (`~/.dsh/skills`, project `.dsh/skills`, project `.agents/skills`)
+ * stay with the agent.
+ * @param item - capability.
+ * @returns which band the DSH page should put it in.
+ */
+export function capabilityReach(item: CapabilityItem): CapabilityReach {
+  if (item.kind === 'skill') {
+    const source = item.skill?.source ?? item.source
+    const path = item.skill?.path ?? item.target
+    return source === 'user-agents' || isUserAgentsSkillPath(path) ? 'global' : 'agent'
+  }
+  return GLOBAL_MCP_SOURCES.has(item.source) ? 'global' : 'agent'
+}
+
+/**
+ * Split a filtered list into the agent band and the global band, preserving order.
+ * @param items - already filtered and sorted.
+ * @returns the two bands.
+ */
+export function partitionReach(items: CapabilityItem[]): { agent: CapabilityItem[]; global: CapabilityItem[] } {
+  const agent: CapabilityItem[] = []
+  const global: CapabilityItem[] = []
+  for (const item of items) {
+    if (capabilityReach(item) === 'global') global.push(item)
+    else agent.push(item)
+  }
+  return { agent, global }
 }
 
 /** Default filter state used by the page. */
@@ -146,20 +264,41 @@ export function statsFor(items: CapabilityItem[], view: Pick<ViewFilter, 'scope'
   const mcp = scoped.filter(item => item.kind === 'mcp')
   const skills = scoped.filter(item => item.kind === 'skill')
   const tools = mcp.reduce((total, item) => total + (item.toolCount ?? item.tools.length), 0)
-  const connected = mcp.filter(item => item.status === 'connected').length
   const enabled = skills.filter(item => item.status === 'enabled').length
   const attention = scoped.filter(item => needsAttention(item.status)).length
 
   if (view.scope === 'dsh') {
+    const agentMcp = mcp.filter(item => capabilityReach(item) === 'agent')
+    const globalMcp = mcp.length - agentMcp.length
+    const agentSkills = skills.filter(item => capabilityReach(item) === 'agent')
+    const globalSkills = skills.length - agentSkills.length
+    const agentTools = agentMcp.reduce((total, item) => total + (item.toolCount ?? item.tools.length), 0)
+    const agentConnected = agentMcp.filter(item => item.status === 'connected').length
+    const agentEnabled = agentSkills.filter(item => item.status === 'enabled').length
+    const listed = skills.filter(item => skillCatalogNote(item)?.listed === true).length
+    const enabledText = globalSkills > 0
+      ? `${agentEnabled} 个已启用 · 另有 ${globalSkills} 个全局`
+      : `${agentEnabled} 个已启用`
+    const percent = agentMcp.length === 0 ? 0 : Math.round(agentConnected / agentMcp.length * 100)
     return [
-      { label: 'MCP 服务器', value: mcp.length, sub: `共 ${tools} 个工具可用`, tone: '' },
+      {
+        label: 'MCP 服务器',
+        value: agentMcp.length,
+        sub: globalMcp > 0 ? `另有 ${globalMcp} 个全局服务` : `共 ${agentTools} 个工具可用`,
+        tone: '',
+      },
       {
         label: '连接正常',
-        value: connected,
-        sub: `${mcp.length === 0 ? 0 : Math.round(connected / mcp.length * 100)}% 的 MCP 已握手`,
-        tone: connected === mcp.length ? 'good' : 'warn',
+        value: agentConnected,
+        sub: globalMcp > 0 ? `${percent}% 已握手，全局服务另计` : `${percent}% 的 MCP 已握手`,
+        tone: agentConnected === agentMcp.length ? 'good' : 'warn',
       },
-      { label: 'Skill', value: skills.length, sub: `${enabled} 个已启用`, tone: '' },
+      {
+        label: 'Skill',
+        value: agentSkills.length + globalSkills,
+        sub: `${enabledText} · ${listed} 个进入模型目录`,
+        tone: '',
+      },
       {
         label: '需要处理',
         value: attention,

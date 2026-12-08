@@ -4,9 +4,10 @@
  * mounted for its 180ms exit transition.
  */
 import {
-  useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode,
+  useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode,
 } from 'react'
 import type { CatalogItem, ParsedMcpPreview, SkillSourceInput } from '../../shared/types.js'
+import { isSkillArchiveName, MAX_SKILL_ARCHIVE_BYTES, SKILL_ARCHIVE_EXTENSIONS } from '../../shared/limits.js'
 import { Icon } from '../icons.js'
 import { useFocusTrap, usePresence } from '../hooks.js'
 import type { HubState, HubStore, InstallTab, ModalState } from '../store.js'
@@ -17,15 +18,32 @@ import { colorFor, DSH_ONLY_HINT, inDsh, initialOf } from '../view.js'
 const HINTS: Record<HubState['installTab'], string> = {
   paste: '仅本机写入，不会上传配置',
   discover: '只复制配置结构，凭据使用占位符',
-  skill: '安装到 $DSH_HOME/skills/<name>',
+  skill: '安装到 $DSH_HOME/skills/<name>，失败会清理临时目录',
   catalog: '内置索引随包发布，不访问网络',
 }
 
 const TAB_LABELS: Record<InstallTab, string> = {
   paste: '粘贴配置',
-  skill: '目录 / Git 来源',
+  skill: '本地 / 压缩包',
   discover: '本机发现',
   catalog: '内置索引',
+}
+
+/** Human-readable upload size. */
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+
+/** Read one browser File as standard base64, in chunks to stay off the call stack. */
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
+  }
+  return btoa(binary)
 }
 
 /** The fixed target picker. */
@@ -65,7 +83,11 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
   // Skill tab.
   const [skillName, setSkillName] = useState('')
   const [skillPath, setSkillPath] = useState('')
-  const [skillDescription, setSkillDescription] = useState('')
+  const [skillMode, setSkillMode] = useState<'path' | 'archive'>('path')
+  const [skillError, setSkillError] = useState<string | null>(null)
+  const [archive, setArchive] = useState<File | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const archiveInput = useRef<HTMLInputElement | null>(null)
 
   // Catalog tab.
   const [catalog, setCatalog] = useState<CatalogItem[] | null>(null)
@@ -147,9 +169,45 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
     void store.installParsed(preview.token, [...checked].sort((a, b) => a - b)).finally(() => setBusy(false))
   }
 
+  const chooseArchive = (file: File): void => {
+    if (!isSkillArchiveName(file.name)) {
+      store.toast(`仅支持 ${SKILL_ARCHIVE_EXTENSIONS.join(' / ')} 压缩包`, 'error')
+      return
+    }
+    if (file.size > MAX_SKILL_ARCHIVE_BYTES) {
+      store.toast(`压缩包超过 ${formatBytes(MAX_SKILL_ARCHIVE_BYTES)}`, 'error')
+      return
+    }
+    setArchive(file)
+    setSkillError(null)
+  }
+
   const submitSkill = (): void => {
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skillName)) {
-      store.toast('技能名称需为 kebab-case，例如 pdf-reader', 'error')
+    const name = skillName.trim()
+    if (name.length > 0 && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+      store.toast('技能名称需为 kebab-case，例如 pdf-reader；也可以留空', 'error')
+      return
+    }
+    const named = name.length === 0 ? {} : { name }
+    // The toast fades after a few seconds; keep the failure in the dialog until the input changes.
+    const failed = (error: unknown): void => { setSkillError(errorText(error)) }
+    setSkillError(null)
+    if (skillMode === 'archive') {
+      if (archive === null) {
+        store.toast('请先选择压缩包', 'error')
+        return
+      }
+      setBusy(true)
+      void fileToBase64(archive)
+        .then(
+          data => store.installSkillArchive({ ...named, fileName: archive.name, data }),
+          (error: unknown) => {
+            store.toast(`读取压缩包失败：${errorText(error)}`, 'error')
+            throw error
+          },
+        )
+        .catch(failed)
+        .finally(() => setBusy(false))
       return
     }
     const value = skillPath.trim()
@@ -161,11 +219,7 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
       ? 'git'
       : value.endsWith('.md') ? 'file' : 'directory'
     setBusy(true)
-    void store.installSkill({
-      name: skillName,
-      source: { kind, value },
-      ...(skillDescription.trim().length === 0 ? {} : { description: skillDescription.trim() }),
-    }).finally(() => setBusy(false))
+    void store.installSkill({ ...named, source: { kind, value } }).catch(failed).finally(() => setBusy(false))
   }
 
   const submit = (): void => {
@@ -234,8 +288,8 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
         {tab === 'paste' ? (
           <>
             <div className="ch-format-note">
-              支持 Claude Code / Cursor / Windsurf / CodeBuddy 的 <code>mcpServers</code>、VS Code 的 <code>servers</code>、
-              Codex 的 <code>mcp_servers</code>（TOML）、OpenCode 的 <code>mcp</code>。凭据字段自动掩码。
+              支持 <code>mcpServers</code>、<code>servers</code>、<code>mcp</code> / <code>mcp.servers</code>、
+              Codex / Grok 的 <code>mcp_servers</code>（TOML），以及 <code>httpUrl</code>。凭据字段自动掩码。
             </div>
             <label className="ch-field">
               <span>粘贴 MCP 配置</span>
@@ -341,37 +395,128 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
         {tab === 'skill' ? (
           <>
             <div className="ch-format-note">
-              Skill 是一个包含 <code>SKILL.md</code> 的目录，或一个 <code>.md</code> 文件。名称需为 kebab-case；
-              Git 地址只接受 <code>https://</code>、<code>ssh://</code> 与 <code>git@host:path</code>。
+              Skill 是一个包含 <code>SKILL.md</code> 的目录、一个 <code>.md</code> 文件，或 zip / tar.gz / tgz / tar 压缩包。
+              安装名取自 <code>SKILL.md</code> frontmatter 的 <code>name</code>；Git 地址只接受 <code>https://</code>、<code>ssh://</code> 与 <code>git@host:path</code>。
+            </div>
+            <div className="ch-seg" role="group" aria-label="Skill 来源" style={{ marginBottom: 14 }}>
+              <button
+                type="button"
+                aria-pressed={skillMode === 'path'}
+                className={skillMode === 'path' ? 'active' : ''}
+                onClick={() => {
+                  setSkillMode('path')
+                  setSkillError(null)
+                }}
+              >
+                <Icon name="folder" />
+                目录 / Git
+              </button>
+              <button
+                type="button"
+                aria-pressed={skillMode === 'archive'}
+                className={skillMode === 'archive' ? 'active' : ''}
+                onClick={() => {
+                  setSkillMode('archive')
+                  setSkillError(null)
+                }}
+              >
+                <Icon name="clip" />
+                上传压缩包
+              </button>
             </div>
             <label className="ch-field">
-              <span>技能名称</span>
+              <span>技能名称（可选，填写时需与 SKILL.md 中的 name 一致）</span>
               <input
                 className="ch-input"
                 data-ch-autofocus
-                placeholder="例如 pdf-reader"
+                placeholder="留空则使用 SKILL.md 中的 name"
                 value={skillName}
-                onChange={(event: ChangeEvent<HTMLInputElement>) => setSkillName(event.target.value)}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                  setSkillName(event.target.value)
+                  setSkillError(null)
+                }}
               />
             </label>
-            <label className="ch-field">
-              <span>本地目录 / Git 地址 / SKILL.md 路径</span>
-              <input
-                className="ch-input"
-                placeholder="~/.claude/skills/pdf-reader"
-                value={skillPath}
-                onChange={(event: ChangeEvent<HTMLInputElement>) => setSkillPath(event.target.value)}
-              />
-            </label>
-            <label className="ch-field">
-              <span>简介（可选）</span>
-              <input
-                className="ch-input"
-                placeholder="这个技能什么时候该被使用"
-                value={skillDescription}
-                onChange={(event: ChangeEvent<HTMLInputElement>) => setSkillDescription(event.target.value)}
-              />
-            </label>
+            {skillMode === 'path' ? (
+              <label className="ch-field">
+                <span>本地目录 / Git 地址 / SKILL.md 路径</span>
+                <input
+                  className="ch-input"
+                  placeholder="~/.claude/skills/pdf-reader"
+                  value={skillPath}
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                    setSkillPath(event.target.value)
+                    setSkillError(null)
+                  }}
+                />
+              </label>
+            ) : (
+              <div className="ch-field">
+                <span>压缩包</span>
+                <div
+                  className={dragging ? 'ch-drop over' : 'ch-drop'}
+                  role="button"
+                  tabIndex={0}
+                  aria-label="选择或拖入 Skill 压缩包"
+                  onClick={() => archiveInput.current?.click()}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      archiveInput.current?.click()
+                    }
+                  }}
+                  onDragOver={(event: DragEvent<HTMLDivElement>) => {
+                    event.preventDefault()
+                    setDragging(true)
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(event: DragEvent<HTMLDivElement>) => {
+                    event.preventDefault()
+                    setDragging(false)
+                    const file = event.dataTransfer.files[0]
+                    if (file !== undefined) chooseArchive(file)
+                  }}
+                >
+                  <Icon name={archive === null ? 'clip' : 'check'} size={19} />
+                  <div className="ch-grow">
+                    <b>{archive === null ? '点击选择或拖入压缩包' : archive.name}</b>
+                    <small>
+                      {archive === null
+                        ? `支持 ${SKILL_ARCHIVE_EXTENSIONS.join(' / ')}，最大 ${formatBytes(MAX_SKILL_ARCHIVE_BYTES)}`
+                        : `${formatBytes(archive.size)} · 解压后必须包含 SKILL.md，且只包含一个 Skill`}
+                    </small>
+                  </div>
+                  {archive === null ? null : (
+                    <button
+                      type="button"
+                      className="ch-textbtn"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        setArchive(null)
+                        setSkillError(null)
+                      }}
+                    >
+                      移除
+                    </button>
+                  )}
+                </div>
+                <input
+                  ref={archiveInput}
+                  type="file"
+                  accept={SKILL_ARCHIVE_EXTENSIONS.join(',')}
+                  style={{ display: 'none' }}
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                    const file = event.target.files?.[0]
+                    if (file !== undefined) chooseArchive(file)
+                    event.target.value = ''
+                  }}
+                />
+              </div>
+            )}
+            {skillError !== null ? (
+              <div className="ch-errorbar" role="alert"><Icon name="alert" />安装失败：{skillError}</div>
+            ) : null}
           </>
         ) : null}
 
@@ -431,7 +576,11 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
       </div>
       <div className="ch-modal-foot">
         <span className="ch-hint">
-          {tab === 'discover' && kind === 'skill' ? '复制到 $DSH_HOME/skills，不改动原目录' : HINTS[tab]}
+          {tab === 'discover' && kind === 'skill'
+            ? '复制到 $DSH_HOME/skills，不改动原目录'
+            : tab === 'skill' && skillMode === 'archive'
+              ? '压缩包在 Host 临时目录中解压，完成后自动清理'
+              : HINTS[tab]}
         </span>
         <button type="button" className="ch-btn" onClick={() => store.closeModal()}>取消</button>
         <button

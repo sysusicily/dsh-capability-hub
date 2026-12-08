@@ -3,8 +3,9 @@
  * types are compile-time only; these functions are the runtime guard the Host
  * applies before touching configuration or the filesystem.
  */
-import type { AgentId, McpDraftInput, SkillInstallInput } from './types.js'
+import type { AgentId, McpDraftInput, SkillArchiveInstallInput, SkillInstallInput } from './types.js'
 import { isSkillName } from './keys.js'
+import { isSkillArchiveName, MAX_SKILL_ARCHIVE_BYTES } from './limits.js'
 
 /** Failure of one boundary validation. */
 export class InputError extends Error {
@@ -141,6 +142,14 @@ export function parseMcpDraftInput(value: unknown): McpDraftInput {
   }
 }
 
+/** Read an optional kebab-case skill name; blank means "use the frontmatter name". */
+function readOptionalSkillName(value: unknown): string | undefined {
+  const name = readOptionalString(value, 'name', 64)?.trim()
+  if (name === undefined || name.length === 0) return undefined
+  if (!isSkillName(name)) throw new InputError('skill name must be kebab-case')
+  return name
+}
+
 /**
  * Validate a skill install request.
  * @param value - candidate from the Client.
@@ -148,8 +157,7 @@ export function parseMcpDraftInput(value: unknown): McpDraftInput {
  */
 export function parseSkillInstallInput(value: unknown): SkillInstallInput {
   const raw = asRecord(value, 'skill install')
-  const name = readString(raw.name, 'name', 64).trim()
-  if (!isSkillName(name)) throw new InputError('skill name must be kebab-case')
+  const name = readOptionalSkillName(raw.name)
   const source = asRecord(raw.source, 'source')
   const kind = source.kind
   if (kind !== 'directory' && kind !== 'file' && kind !== 'git') {
@@ -158,7 +166,39 @@ export function parseSkillInstallInput(value: unknown): SkillInstallInput {
   const path = readString(source.value, 'source.value', 4096).trim()
   if (path.length === 0) throw new InputError('source.value is required')
   const description = readOptionalString(raw.description, 'description', 512)
-  return { name, source: { kind, value: path }, ...(description === undefined ? {} : { description }) }
+  return {
+    ...(name === undefined ? {} : { name }),
+    source: { kind, value: path },
+    ...(description === undefined ? {} : { description }),
+  }
+}
+
+/** Longest base64 payload that can still decode inside the archive bound. */
+const MAX_ARCHIVE_BASE64 = Math.ceil(MAX_SKILL_ARCHIVE_BYTES / 3) * 4
+
+/** Standard base64, with optional padding; the browser never emits whitespace. */
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
+
+/**
+ * Validate an uploaded skill archive.
+ * @param value - candidate from the Client.
+ * @returns a normalized request; `data` is still base64.
+ */
+export function parseSkillArchiveInput(value: unknown): SkillArchiveInstallInput {
+  const raw = asRecord(value, 'skill archive install')
+  const name = readOptionalSkillName(raw.name)
+  const fileName = readString(raw.fileName, 'fileName', 256).trim()
+  if (fileName.length === 0) throw new InputError('fileName is required')
+  if (/[/\\\u0000-\u001f]/.test(fileName)) {
+    throw new InputError('fileName must not contain path separators or control characters')
+  }
+  if (!isSkillArchiveName(fileName)) {
+    throw new InputError('archive must be .zip, .tar.gz, .tgz or .tar')
+  }
+  const data = readString(raw.data, 'data', MAX_ARCHIVE_BASE64)
+  if (data.length === 0) throw new InputError('data is required')
+  if (data.length % 4 !== 0 || !BASE64.test(data)) throw new InputError('data must be base64')
+  return { ...(name === undefined ? {} : { name }), fileName, data }
 }
 
 /**
@@ -201,7 +241,9 @@ export function parseKeys(value: unknown): string[] {
 
 /** The agent ids accepted on the wire. */
 const AGENT_IDS: readonly AgentId[] = [
-  'dsh', 'claude', 'cursor', 'codebuddy', 'workbuddy', 'codex', 'opencode', 'vscode', 'windsurf',
+  'dsh', 'claude', 'cursor', 'codebuddy', 'workbuddy', 'codex', 'opencode',
+  'antigravity', 'gemini', 'openclaw', 'copilot', 'kiro', 'droid', 'cline', 'crush', 'amp', 'junie', 'grok', 'vibe', 'kilo',
+  'qwen', 'kimi', 'trae', 'qoder',
 ]
 
 /**

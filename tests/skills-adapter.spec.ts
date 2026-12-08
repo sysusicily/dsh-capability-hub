@@ -4,9 +4,10 @@
  * symlink escapes, removal with trash/undo, content truncation and read-only
  * sources.
  */
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DshSkillsAdapter } from '../src/host/dsh-skills.js'
 import { DisabledManifest, MASK_PROVIDER } from '../src/host/skills-state.js'
@@ -31,6 +32,8 @@ interface Harness {
   disabled: Set<string>
   extras: ExtraSkill[]
   invalidated: number
+  /** Agent presets the fake registry publishes, keyed by the scope lease they hand out. */
+  presets: Array<{ id: string; broken?: string; skills: ExtraSkill[] }>
 }
 
 async function dynamicSummaries(root: string, disabled: Set<string>, extras: ExtraSkill[]) {
@@ -88,11 +91,33 @@ function harness(dshHome: string): Harness {
     disabled: new Set(),
     extras: [],
     invalidated: 0,
+    presets: [],
   }
   const manifest = new DisabledManifest(join(dshHome, 'capability-hub'))
+  /** Scope keys are opaque objects; each fake preset is its own key. */
   const ctx = {
+    get: (name: string) => name === 'agentPresets'
+      ? {
+        list: async () => state.presets.map(preset => ({
+          id: preset.id,
+          ...(preset.broken === undefined ? {} : { broken: preset.broken }),
+        })),
+        acquireScope: async (id?: string) => {
+          const preset = state.presets.find(row => row.id === id)
+          if (preset === undefined) throw new Error(`Unknown agent preset: ${id ?? '(default)'}`)
+          if (preset.broken !== undefined) throw new Error(preset.broken)
+          return { key: preset as object, [Symbol.asyncDispose]: async () => {} }
+        },
+      }
+      : undefined,
     skills: {
-      snapshot: async () => ({ skills: await dynamicSummaries(state.root, state.disabled, state.extras) }),
+      snapshot: async (options?: { scope?: object }) => {
+        if (options?.scope !== undefined) {
+          const preset = options.scope as Harness['presets'][number]
+          return { skills: preset.skills.map(skill => ({ ...skill })) }
+        }
+        return { skills: await dynamicSummaries(state.root, state.disabled, state.extras) }
+      },
       list: async () => [],
     },
   }
@@ -115,6 +140,51 @@ async function write(path: string, text: string): Promise<void> {
 }
 
 const skillMarkdown = (name: string, description = '') => `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n\nBody for ${name}.`
+
+const encoder = new TextEncoder()
+
+/** One tar header block. The parser does not verify checksums, but write them anyway. */
+function tarHeader(name: string, size: number, type = '0'): Uint8Array {
+  const header = new Uint8Array(512)
+  const put = (offset: number, text: string): void => {
+    for (let index = 0; index < text.length; index += 1) header[offset + index] = text.charCodeAt(index)
+  }
+  put(0, name)
+  put(100, '0000644\0')
+  put(108, '0000000\0')
+  put(116, '0000000\0')
+  put(124, `${size.toString(8).padStart(11, '0')}\0`)
+  put(136, '00000000000\0')
+  put(148, '        ')
+  header[156] = type.charCodeAt(0)
+  put(257, 'ustar\0')
+  put(263, '00')
+  let checksum = 0
+  for (const byte of header) checksum += byte
+  put(148, `${checksum.toString(8).padStart(6, '0')}\0 `)
+  return header
+}
+
+/** Build an uncompressed tar with regular files and optional links. */
+function tar(entries: Array<{ name: string; text?: string; type?: string }>): Uint8Array {
+  const chunks: Uint8Array[] = []
+  for (const entry of entries) {
+    const bytes = encoder.encode(entry.text ?? '')
+    chunks.push(tarHeader(entry.name, bytes.length, entry.type))
+    if (bytes.length > 0) chunks.push(bytes)
+    const padding = (512 - (bytes.length % 512)) % 512
+    if (padding > 0) chunks.push(new Uint8Array(padding))
+  }
+  chunks.push(new Uint8Array(1024))
+  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+  const output = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    output.set(chunk, offset)
+    offset += chunk.length
+  }
+  return output
+}
 
 describe('DshSkillsAdapter', () => {
   let workspace: string
@@ -156,6 +226,77 @@ describe('DshSkillsAdapter', () => {
     const gamma = result.items.find(item => item.name === 'gamma')
     expect(gamma?.managed).toMatchObject({ canToggle: true, canRemove: false })
     expect(gamma?.sourceLabel).toBe('DSH · Bundled')
+  })
+
+  it('lists skills that only an agent preset publishes', async () => {
+    const state = harness(dshHome)
+    await write(join(state.root, 'alpha', 'SKILL.md'), skillMarkdown('alpha', 'A'))
+    state.presets.push({
+      id: 'standard',
+      skills: [{
+        name: 'docline-skill',
+        description: 'D',
+        path: join(state.root, 'docline-skill', 'SKILL.md'),
+        source: 'user-dsh',
+        invocation: { modelInvocable: true, userInvocable: true },
+      }],
+    })
+
+    const result = await state.adapter.list()
+    expect(result.warnings).toEqual([])
+    expect(result.items.map(item => item.name).sort()).toEqual(['alpha', 'docline-skill'])
+    expect(result.items.find(item => item.name === 'docline-skill')).toMatchObject({
+      status: 'enabled',
+      source: 'user-dsh',
+      sourceLabel: 'DSH · User',
+      managed: { canToggle: true, canRestart: true, canRemove: true },
+    })
+  })
+
+  it('skips a broken preset and still merges the usable ones', async () => {
+    const state = harness(dshHome)
+    state.presets.push({ id: 'broken', broken: 'mount failed', skills: [] })
+    state.presets.push({
+      id: 'ptc',
+      skills: [{
+        name: 'preset-only',
+        description: 'P',
+        path: join(state.dshHome, 'agent-preset', 'preset-only', 'SKILL.md'),
+        source: 'bundled',
+        invocation: { modelInvocable: true, userInvocable: true },
+      }],
+    })
+
+    const result = await state.adapter.list()
+    expect(result.items.map(item => item.name)).toEqual(['preset-only'])
+    expect(result.items[0]?.managed).toMatchObject({ canToggle: true, canRemove: false })
+  })
+
+  it('warns when a preset layer keeps publishing a skill the mask disabled', async () => {
+    const state = harness(dshHome)
+    state.extras.push({
+      name: 'docline-skill',
+      description: 'D',
+      path: join(state.root, 'docline-skill', 'SKILL.md'),
+      source: 'user-dsh',
+      invocation: { modelInvocable: true, userInvocable: true },
+    })
+    await state.adapter.setEnabled('docline-skill', false)
+    state.extras[0] = { ...state.extras[0]!, source: 'custom', provider: MASK_PROVIDER } as ExtraSkill
+    state.presets.push({
+      id: 'standard',
+      skills: [{
+        name: 'docline-skill',
+        description: 'D',
+        path: join(state.root, 'docline-skill', 'SKILL.md'),
+        source: 'user-dsh',
+        invocation: { modelInvocable: true, userInvocable: true },
+      }],
+    })
+
+    const listed = await state.adapter.list()
+    expect(listed.items.find(item => item.name === 'docline-skill')?.status).toBe('disabled')
+    expect(listed.warnings.some(warning => warning.includes('Agent preset 层'))).toBe(true)
   })
 
   it('disables by manifest and enables by clearing it, with undo', async () => {
@@ -272,6 +413,128 @@ describe('DshSkillsAdapter', () => {
     expect(await readFile(join(state.root, 'flat-skill.md'), 'utf8')).toContain('name: flat-skill')
   })
 
+  it('installs a zip archive from a nested skill directory with its assets', async () => {
+    const state = harness(dshHome)
+    const archive = zipSync({
+      'my-skill/SKILL.md': encoder.encode(skillMarkdown('zip-skill', 'Z')),
+      'my-skill/references/notes.txt': encoder.encode('asset'),
+      'my-skill/scripts/run.sh': [
+        encoder.encode('#!/bin/sh\necho ok\n'),
+        { attrs: (0o100755 << 16) >>> 0, os: 3 },
+      ],
+      '__MACOSX/my-skill/._SKILL.md': encoder.encode('junk'),
+    })
+    const result = await state.adapter.installArchive({
+      name: 'zip-skill',
+      fileName: 'zip-skill.zip',
+      data: Buffer.from(archive).toString('base64'),
+    })
+    expect(result.items[0]).toMatchObject({ name: 'zip-skill', ok: true })
+    expect(result.undoToken).toBeDefined()
+    expect(await readFile(join(state.root, 'zip-skill', 'SKILL.md'), 'utf8')).toContain('name: zip-skill')
+    expect(await readFile(join(state.root, 'zip-skill', 'references', 'notes.txt'), 'utf8')).toBe('asset')
+    expect(((await stat(join(state.root, 'zip-skill', 'scripts', 'run.sh'))).mode & 0o111)).not.toBe(0)
+
+    await state.undo.undo(result.undoToken as string)
+    await expect(readFile(join(state.root, 'zip-skill', 'SKILL.md'), 'utf8')).rejects.toThrow()
+  })
+
+  it('installs a tar.gz archive whose SKILL.md is at the root', async () => {
+    const state = harness(dshHome)
+    const archive = gzipSync(tar([
+      { name: 'SKILL.md', text: skillMarkdown('tar-skill', 'T') },
+      { name: 'assets/data.json', text: '{"ok":true}' },
+      // A nested example must not make the root document ambiguous.
+      { name: 'examples/demo/SKILL.md', text: skillMarkdown('demo') },
+    ]))
+    const result = await state.adapter.installArchive({
+      name: 'tar-skill',
+      fileName: 'tar-skill.tar.gz',
+      data: Buffer.from(archive).toString('base64'),
+    })
+    expect(result.items[0]).toMatchObject({ name: 'tar-skill', ok: true })
+    expect(await readFile(join(state.root, 'tar-skill', 'SKILL.md'), 'utf8')).toContain('name: tar-skill')
+    expect(await readFile(join(state.root, 'tar-skill', 'assets', 'data.json'), 'utf8')).toBe('{"ok":true}')
+    expect(await readFile(join(state.root, 'tar-skill', 'examples', 'demo', 'SKILL.md'), 'utf8')).toContain('name: demo')
+  })
+
+  it('accepts an archive whose extracted payload exceeds the old 10MB ceiling', async () => {
+    const state = harness(dshHome)
+    const archive = zipSync({
+      'big-skill/SKILL.md': encoder.encode(skillMarkdown('big-skill', 'B')),
+      'big-skill/assets/blob.bin': new Uint8Array(12 * 1024 * 1024),
+    })
+    const result = await state.adapter.installArchive({
+      name: 'big-skill',
+      fileName: 'big-skill.zip',
+      data: Buffer.from(archive).toString('base64'),
+    })
+    expect(result.items[0]).toMatchObject({ name: 'big-skill', ok: true })
+    expect((await stat(join(state.root, 'big-skill', 'assets', 'blob.bin'))).size).toBe(12 * 1024 * 1024)
+  })
+
+  it('rejects an archive whose extracted payload exceeds the 50MB ceiling', async () => {
+    const state = harness(dshHome)
+    const archive = zipSync({
+      'huge-skill/SKILL.md': encoder.encode(skillMarkdown('huge-skill', 'H')),
+      'huge-skill/assets/blob.bin': new Uint8Array(51 * 1024 * 1024),
+    })
+    await expect(state.adapter.installArchive({
+      name: 'huge-skill',
+      fileName: 'huge-skill.zip',
+      data: Buffer.from(archive).toString('base64'),
+    })).rejects.toThrow(/50MB/)
+    await expect(readFile(join(state.root, 'huge-skill', 'SKILL.md'), 'utf8')).rejects.toThrow()
+  })
+
+  it('rejects archive traversal, links and multiple skills without leaving a target', async () => {
+    const state = harness(dshHome)
+    const traversal = zipSync({ '../escape/SKILL.md': encoder.encode(skillMarkdown('escape')) })
+    await expect(state.adapter.installArchive({
+      name: 'escape',
+      fileName: 'escape.zip',
+      data: Buffer.from(traversal).toString('base64'),
+    })).rejects.toThrow(/路径穿越/)
+
+    const linked = tar([{ name: 'link-skill/SKILL.md', type: '2' }])
+    await expect(state.adapter.installArchive({
+      name: 'link-skill',
+      fileName: 'link-skill.tar',
+      data: Buffer.from(linked).toString('base64'),
+    })).rejects.toThrow(/链接/)
+
+    const multiple = zipSync({
+      'one/SKILL.md': encoder.encode(skillMarkdown('one')),
+      'two/SKILL.md': encoder.encode(skillMarkdown('two')),
+    })
+    await expect(state.adapter.installArchive({
+      name: 'one',
+      fileName: 'bundle.zip',
+      data: Buffer.from(multiple).toString('base64'),
+    })).rejects.toThrow(/多个同层级/)
+
+    for (const name of ['escape', 'link-skill', 'one']) {
+      await expect(readdir(join(state.root, name))).rejects.toThrow()
+    }
+  })
+
+  it('rejects a mismatched archive skill name and an archive without SKILL.md', async () => {
+    const state = harness(dshHome)
+    const mismatched = zipSync({ 'x/SKILL.md': encoder.encode(skillMarkdown('other')) })
+    await expect(state.adapter.installArchive({
+      name: 'expected',
+      fileName: 'x.zip',
+      data: Buffer.from(mismatched).toString('base64'),
+    })).rejects.toThrow(/不一致/)
+
+    const empty = zipSync({ 'x/readme.md': encoder.encode('no skill') })
+    await expect(state.adapter.installArchive({
+      name: 'empty',
+      fileName: 'empty.zip',
+      data: Buffer.from(empty).toString('base64'),
+    })).rejects.toThrow(/未找到 SKILL\.md（只包含 x\/readme\.md），它不是 Skill 包/)
+  })
+
   it('rejects conflicts, mismatched frontmatter, missing sources and non-markdown files', async () => {
     const state = harness(dshHome)
     await write(join(state.root, 'alpha', 'SKILL.md'), skillMarkdown('alpha'))
@@ -285,7 +548,7 @@ describe('DshSkillsAdapter', () => {
     await write(join(mismatch, 'SKILL.md'), skillMarkdown('not-the-name'))
     await expect(state.adapter.install({
       name: 'expected', source: { kind: 'directory', value: mismatch },
-    })).rejects.toThrow(/frontmatter/)
+    })).rejects.toThrow(/不一致/)
 
     await expect(state.adapter.install({
       name: 'missing', source: { kind: 'directory', value: join(workspace, 'nope') },
@@ -296,6 +559,77 @@ describe('DshSkillsAdapter', () => {
     await expect(state.adapter.install({
       name: 'text-file', source: { kind: 'file', value: text },
     })).rejects.toThrow(/\.md/)
+  })
+
+  it('installs an unnamed archive under its frontmatter name, not its file name', async () => {
+    const state = harness(dshHome)
+    const archive = zipSync({
+      'docline-skill/SKILL.md': encoder.encode(skillMarkdown('docline-skill', 'D')),
+    })
+    const result = await state.adapter.installArchive({
+      fileName: 'docline-skill-0.1.0-darwin-arm64.zip',
+      data: Buffer.from(archive).toString('base64'),
+    })
+    expect(result.items[0]).toMatchObject({ name: 'docline-skill', ok: true })
+    expect(await readFile(join(state.root, 'docline-skill', 'SKILL.md'), 'utf8')).toContain('name: docline-skill')
+  })
+
+  it('installs the whole directory when given a SKILL.md path, keeping .github and similar names', async () => {
+    const state = harness(dshHome)
+    const source = join(workspace, 'source', 'beta')
+    await write(join(source, 'SKILL.md'), skillMarkdown('beta', 'B'))
+    await write(join(source, 'scripts', 'run.sh'), 'echo ok')
+    await write(join(source, '.github', 'notes.md'), 'kept')
+    await write(join(source, 'my_node_modules_notes.md'), 'kept')
+    await write(join(source, '.git', 'HEAD'), 'ref')
+    await write(join(source, 'node_modules', 'x', 'index.js'), 'x')
+    const result = await state.adapter.install({ source: { kind: 'file', value: join(source, 'SKILL.md') } })
+    expect(result.items[0]).toMatchObject({ name: 'beta', ok: true })
+    expect(await readFile(join(state.root, 'beta', 'scripts', 'run.sh'), 'utf8')).toBe('echo ok')
+    expect(await readFile(join(state.root, 'beta', '.github', 'notes.md'), 'utf8')).toBe('kept')
+    expect(await readFile(join(state.root, 'beta', 'my_node_modules_notes.md'), 'utf8')).toBe('kept')
+    await expect(readdir(join(state.root, 'beta', '.git'))).rejects.toThrow()
+    await expect(readdir(join(state.root, 'beta', 'node_modules'))).rejects.toThrow()
+  })
+
+  it('refuses a directory install that would shadow an existing flat skill', async () => {
+    const state = harness(dshHome)
+    await write(join(state.root, 'gamma.md'), skillMarkdown('gamma'))
+    const source = join(workspace, 'source', 'gamma')
+    await write(join(source, 'SKILL.md'), skillMarkdown('gamma', 'G'))
+    await expect(state.adapter.install({ source: { kind: 'directory', value: source } })).rejects.toThrow(/已存在/)
+  })
+
+  it('refuses a name another registry source already publishes, even when disabled', async () => {
+    const state = harness(dshHome)
+    state.extras.push({
+      name: 'shared',
+      description: 'project copy',
+      path: join(workspace, '.dsh', 'skills', 'shared', 'SKILL.md'),
+      source: 'project-dsh',
+      invocation: { modelInvocable: true, userInvocable: true },
+    })
+    const source = join(workspace, 'source', 'shared')
+    await write(join(source, 'SKILL.md'), skillMarkdown('shared', 'S'))
+    await expect(state.adapter.install({ source: { kind: 'directory', value: source } }))
+      .rejects.toThrow(/已存在于「DSH · Project」/)
+
+    state.extras.length = 0
+    state.extras.push({
+      name: 'shared',
+      description: 'bundled copy',
+      path: '/bundled/shared/SKILL.md',
+      source: 'bundled',
+      invocation: { modelInvocable: true, userInvocable: true },
+    })
+    await state.adapter.setEnabled('shared', false)
+    state.extras[0] = { ...state.extras[0]!, source: 'custom', provider: MASK_PROVIDER } as ExtraSkill
+    const archive = zipSync({ 'shared/SKILL.md': encoder.encode(skillMarkdown('shared', 'S')) })
+    await expect(state.adapter.installArchive({
+      fileName: 'shared.zip',
+      data: Buffer.from(archive).toString('base64'),
+    })).rejects.toThrow(/已存在于「DSH · Bundled」/)
+    await expect(readdir(join(state.root, 'shared'))).rejects.toThrow()
   })
 
   it('refuses a directory whose SKILL.md is missing', async () => {

@@ -4,7 +4,8 @@
  * from the Host snapshot.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import type { McpDraftInput, McpEditDraft, SkillContentView } from '../../shared/types.js'
+import type { AgentView, CapabilityItem, McpDraftInput, McpEditDraft, SkillContentView } from '../../shared/types.js'
+import { skillCatalogNote } from '../../shared/filter.js'
 import { Icon } from '../icons.js'
 import { copyText, useFocusTrap, usePresence } from '../hooks.js'
 import type { HubState, HubStore } from '../store.js'
@@ -13,7 +14,7 @@ import {
   agentsById, diagnostic, DSH_ONLY_HINT, inDsh, READ_ONLY_HINT, sourceText,
   statusLabel, targetId, updatedText,
 } from '../view.js'
-import { Avatar, Section, StatusBadge } from './common.js'
+import { Avatar, CatalogMark, Section, StatusBadge } from './common.js'
 
 /** One key/value row. */
 function Kv({ term, children }: { term: string; children: ReactNode }): ReactNode {
@@ -170,6 +171,45 @@ function McpEditor({ name, store }: { name: string; store: HubStore }): ReactNod
   )
 }
 
+/** One agent row in the install-scope matrix. */
+function ScopeRow({ agent, item, pending, store }: {
+  agent: AgentView
+  item: CapabilityItem
+  pending: boolean
+  store: HubStore
+}): ReactNode {
+  const on = item.installedScopes.includes(agent.id)
+  const writable = agent.id === 'dsh' && agent.writable && !pending
+  const label = agent.id === 'dsh'
+    ? (on ? `从 ${agent.name} 卸载` : `安装到 ${agent.name}`)
+    : READ_ONLY_HINT
+  return (
+    <div className="ch-matrix-row">
+      <i className="ch-dot" style={{ '--ch-agent': agent.color } as CSSProperties} />
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <b style={{ fontWeight: 600 }}>{agent.name}</b>
+        <br />
+        <span className="ch-faint" style={{ fontSize: 11 }}>{agent.sub}</span>
+      </div>
+      <span className={on ? 'ch-state on' : 'ch-state'}>{on ? '已安装' : '未安装'}</span>
+      <button
+        type="button"
+        className="ch-mini"
+        disabled={!writable}
+        aria-label={label}
+        title={label}
+        onClick={() => {
+          if (!writable) return
+          if (on) store.openUninstall(item.key)
+          else void store.installKey(item.key)
+        }}
+      >
+        <Icon name={on ? 'check' : 'plus'} />
+      </button>
+    </div>
+  )
+}
+
 /** The drawer for one selected capability. */
 export function Drawer({ state, store }: { state: HubState; store: HubStore }): ReactNode {
   const item = selectSelected(state)
@@ -182,6 +222,7 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
   const [showFull, setShowFull] = useState(false)
 
   const skill = item?.kind === 'skill'
+  const catalog = item === undefined ? undefined : skillCatalogNote(item)
   const tab = skill && state.drawerTab === 'tools' ? 'overview' : state.drawerTab
   const name = item?.name
 
@@ -221,37 +262,16 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
     ? ([['overview', '概览'], ['config', '定义'], ['scope', '安装范围']] as const)
     : ([['overview', '概览'], ['config', '配置'], ['scope', '安装范围'], ['tools', `工具 (${totalTools})`]] as const)
 
+  const listed = agents.filter(agent => agent.id === 'dsh' || agent.available || item.installedScopes.includes(agent.id))
+  const hiddenAgents = agents.length - listed.length
   const matrix = (
     <div className="ch-matrix">
-      {agents.map((agent) => {
-        const on = item.installedScopes.includes(agent.id)
-        const writable = agent.id === 'dsh' && agent.writable && !pending
-        return (
-          <div className="ch-matrix-row" key={agent.id}>
-            <i className="ch-dot" style={{ '--ch-agent': agent.color } as CSSProperties} />
-            <div style={{ minWidth: 0, flex: 1 }}>
-              <b style={{ fontWeight: 600 }}>{agent.name}</b>
-              <br />
-              <span className="ch-faint" style={{ fontSize: 11 }}>{agent.sub}</span>
-            </div>
-            <span className={on ? 'ch-state on' : 'ch-state'}>{on ? '已安装' : '未安装'}</span>
-            <button
-              type="button"
-              className="ch-mini"
-              disabled={!writable}
-              aria-label={agent.id === 'dsh' ? (on ? `从 ${agent.name} 卸载` : `安装到 ${agent.name}`) : READ_ONLY_HINT}
-              title={agent.id === 'dsh' ? (on ? `从 ${agent.name} 卸载` : `安装到 ${agent.name}`) : READ_ONLY_HINT}
-              onClick={() => {
-                if (!writable) return
-                if (on) store.openUninstall(item.key)
-                else void store.installKey(item.key)
-              }}
-            >
-              <Icon name={on ? 'check' : 'plus'} />
-            </button>
-          </div>
-        )
-      })}
+      {listed.map((agent) => (
+        <ScopeRow key={agent.id} agent={agent} item={item} pending={pending} store={store} />
+      ))}
+      {hiddenAgents > 0 ? (
+        <p className="ch-matrix-note">另外 {hiddenAgents} 个 Agent 在本机没有配置，不在这里列出。</p>
+      ) : null}
     </div>
   )
 
@@ -312,6 +332,13 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
                 ) : (
                   <Kv term="工具数量">{item.toolCountKnown ? `${totalTools} 个` : '未探测'}</Kv>
                 )}
+                {item !== undefined && catalog !== undefined ? (
+                  <Kv term="模型目录">
+                    {catalog.listed && catalog.label === undefined
+                      ? '会写入 <available_skills>'
+                      : <CatalogMark item={item} />}
+                  </Kv>
+                ) : null}
                 <Kv term="最近更新">{updatedText(item)}</Kv>
                 <Kv term="来源">
                   {item.sourceLabel || item.source || '—'}

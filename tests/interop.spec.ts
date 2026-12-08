@@ -111,7 +111,7 @@ url = "https://mcp.example.com/mcp"
     expect(project.servers.map(server => server.name)).toEqual(['subServer'])
   })
 
-  it('maps stdio, HTTP, OpenCode, VS Code and Windsurf fields', () => {
+  it('maps stdio, HTTP, local command arrays and remote serverUrl fields', () => {
     expect(normalizeServer('a', { command: ['npx', '-y', 'x'], environment: { A: 'b' } })).toEqual({
       server: { name: 'a', transport: 'stdio', command: 'npx', args: ['-y', 'x'], env: { A: 'b' } },
     })
@@ -123,9 +123,41 @@ url = "https://mcp.example.com/mcp"
     expect(normalizeServer('c', { type: 'local', command: ['uvx', 'tool'], cwd: '/tmp' })).toEqual({
       server: { name: 'c', transport: 'stdio', command: 'uvx', args: ['tool'], cwd: '/tmp' },
     })
-    expect(normalizeServer('d', { type: 'sse', url: 'https://sse' }).server).toMatchObject({
+    const sse = normalizeServer('d', { type: 'sse', url: 'https://sse' })
+    expect('server' in sse ? sse.server : undefined).toMatchObject({
       transport: 'streamable-http', url: 'https://sse',
     })
+    const httpUrl = normalizeServer('e', { httpUrl: 'https://http/mcp', command: 'ignored' })
+    expect('server' in httpUrl ? httpUrl.server : undefined).toMatchObject({
+      transport: 'streamable-http', url: 'https://http/mcp',
+    })
+    const disabled = normalizeServer('f', { command: 'x', disabled: true })
+    expect('server' in disabled ? disabled.server : undefined).toMatchObject({ enabled: false })
+  })
+
+  it('reads nested mcp.servers, Amp keys and JSON5', () => {
+    expect(extractServers({
+      mcp: {
+        timeout: 10,
+        servers: { docs: { command: 'uvx', args: ['mcp-server-fetch'] } },
+        legacy: { type: 'local', command: ['oc'] },
+      },
+    }).servers.map(server => server.name).sort()).toEqual(['docs', 'legacy'])
+    expect(extractServers({ 'amp.mcpServers': { amp: { command: 'amp-mcp' } } }).servers).toEqual([
+      { name: 'amp', transport: 'stdio', command: 'amp-mcp' },
+    ])
+    const json5 = parseJsonDocument(`{
+      // openclaw
+      mcp: { servers: { claw: { command: "openclaw-mcp" } } },
+    }`)
+    expect(extractServers(json5).servers).toEqual([
+      { name: 'claw', transport: 'stdio', command: 'openclaw-mcp' },
+    ])
+    expect(parseConfigText(`
+[[mcp_servers]]
+name = "vibe"
+command = "vibe-mcp"
+`, 'toml').servers).toEqual([{ name: 'vibe', transport: 'stdio', command: 'vibe-mcp' }])
   })
 
   it('warns instead of throwing on malformed entries', () => {
@@ -245,9 +277,6 @@ args = ["--flag"]
     await write(join(home, '.config/opencode/opencode.json'), JSON.stringify({
       mcp: { opencodeServer: { type: 'local', command: ['oc', 'serve'] } },
     }))
-    await write(join(home, '.codeium/windsurf/mcp_config.json'), JSON.stringify({
-      mcpServers: { windsurfServer: { serverUrl: 'https://ws/mcp' } },
-    }))
     await write(join(home, '.claude/skills/claude-skill/SKILL.md'), '---\nname: claude-skill\ndescription: x\n---\nbody')
     await write(join(home, '.cursor/skills/cursor-skill.md'), '---\nname: cursor-skill\n---\nbody')
 
@@ -259,9 +288,8 @@ args = ["--flag"]
     expect(scan.available.workbuddy).toBe(true)
     expect(scan.available.codex).toBe(true)
     expect(scan.available.opencode).toBe(true)
-    expect(scan.available.windsurf).toBe(true)
     expect(scan.mcp.map(entry => entry.server.name).sort()).toEqual([
-      'claudeServer', 'codebuddyServer', 'codexServer', 'cursorServer', 'opencodeServer', 'windsurfServer', 'workbuddyServer',
+      'claudeServer', 'codebuddyServer', 'codexServer', 'cursorServer', 'opencodeServer', 'workbuddyServer',
     ])
     expect(scan.skills.map(entry => entry.skill.name).sort()).toEqual(['claude-skill', 'cursor-skill'])
     expect(scan.warnings).toEqual([])
@@ -289,10 +317,9 @@ args = ["--flag"]
 
   it('warns when a dedicated MCP file holds no container', async () => {
     await write(join(home, '.cursor/mcp.json'), JSON.stringify({ unrelated: true }))
-    await write(join(home, '.codeium/windsurf/mcp_config.json'), JSON.stringify({ unrelated: true }))
     const scan = await new ExternalScanner(context()).scan()
     expect(scan.mcp).toEqual([])
-    expect(scan.warnings).toEqual([MISSING_CONTAINER_WARNING, MISSING_CONTAINER_WARNING])
+    expect(scan.warnings).toEqual([MISSING_CONTAINER_WARNING])
   })
 
   it('warns for an explicitly configured extra path with no container', async () => {
@@ -315,6 +342,82 @@ args = ["--flag"]
     expect(scan.skills).toEqual([])
     expect(scan.available.claude).toBe(false)
     expect(scan.available.opencode).toBe(false)
+    expect(scan.available.antigravity).toBe(false)
+    expect(scan.available.qwen).toBe(false)
+  })
+
+  it('reads Antigravity, OpenClaw and the added domestic and international layouts', async () => {
+    await write(join(home, '.gemini/config/mcp_config.json'), JSON.stringify({
+      mcpServers: { antigravityServer: { command: 'agy' } },
+    }))
+    await write(join(home, '.gemini/settings.json'), JSON.stringify({
+      mcpServers: { geminiServer: { httpUrl: 'https://gemini/mcp' } },
+    }))
+    await write(join(home, '.openclaw/openclaw.json'), `{
+      mcp: { servers: { openclawServer: { command: "openclaw-mcp" } } },
+    }`)
+    await write(join(home, '.copilot/mcp-config.json'), JSON.stringify({
+      mcpServers: { copilotServer: { command: 'copilot-mcp' } },
+    }))
+    await write(join(home, '.kiro/settings/mcp.json'), JSON.stringify({
+      mcpServers: { kiroServer: { command: 'kiro-mcp', disabled: true } },
+    }))
+    await write(join(home, '.factory/mcp.json'), JSON.stringify({
+      mcpServers: { droidServer: { command: 'droid-mcp' } },
+    }))
+    await write(join(home, '.cline/data/settings/cline_mcp_settings.json'), JSON.stringify({
+      mcpServers: { clineServer: { command: 'cline-mcp' } },
+    }))
+    await write(join(home, '.config/crush/crush.json'), JSON.stringify({
+      mcp: { crushServer: { type: 'stdio', command: 'crush-mcp' } },
+    }))
+    await write(join(home, '.config/amp/settings.json'), JSON.stringify({
+      'amp.mcpServers': { ampServer: { command: 'amp-mcp' } },
+    }))
+    await write(join(home, '.junie/mcp/mcp.json'), JSON.stringify({
+      mcpServers: { junieServer: { command: 'junie-mcp' } },
+    }))
+    await write(join(home, '.grok/config.toml'), `
+[mcp_servers.grokServer]
+command = "grok-mcp"
+`)
+    await write(join(home, '.vibe/config.toml'), `
+[[mcp_servers]]
+name = "vibeServer"
+command = "vibe-mcp"
+`)
+    await write(join(home, '.config/kilo/kilo.json'), JSON.stringify({
+      mcp: { kiloServer: { type: 'local', command: ['kilo', 'mcp'] } },
+    }))
+    await write(join(home, '.qwen/settings.json'), JSON.stringify({
+      mcpServers: { qwenServer: { command: 'qwen-mcp' } },
+    }))
+    await write(join(home, '.kimi-code/mcp.json'), JSON.stringify({
+      mcpServers: { kimiServer: { url: 'https://kimi/mcp' } },
+    }))
+    await write(join(cwd, '.trae/mcp.json'), JSON.stringify({
+      mcpServers: { traeServer: { command: 'trae-mcp' } },
+    }))
+    await write(join(home, '.qoder/settings.json'), JSON.stringify({
+      mcpServers: { qoderServer: { command: 'qoder-mcp' } },
+    }))
+    await write(join(home, '.trae/skills/trae-skill/SKILL.md'), '---\nname: trae-skill\n---\nbody')
+
+    const scan = await new ExternalScanner(context()).scan()
+    expect(scan.warnings).toEqual([])
+    expect(scan.available.antigravity).toBe(true)
+    expect(scan.available.openclaw).toBe(true)
+    expect(scan.available.trae).toBe(true)
+    expect(scan.mcp.map(entry => entry.server.name).sort()).toEqual([
+      'ampServer', 'antigravityServer', 'clineServer', 'copilotServer', 'crushServer', 'droidServer',
+      'geminiServer', 'grokServer', 'junieServer', 'kiloServer', 'kimiServer', 'kiroServer',
+      'openclawServer', 'qoderServer', 'qwenServer', 'traeServer', 'vibeServer',
+    ])
+    expect(scan.mcp.find(entry => entry.server.name === 'geminiServer')?.server).toMatchObject({
+      transport: 'streamable-http', url: 'https://gemini/mcp',
+    })
+    expect(scan.mcp.find(entry => entry.server.name === 'kiroServer')?.server.enabled).toBe(false)
+    expect(scan.skills.map(entry => entry.skill.name)).toEqual(['trae-skill'])
   })
 
   it('honors configured extra paths and finds one server or skill', async () => {

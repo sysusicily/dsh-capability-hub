@@ -1,13 +1,13 @@
 /**
- * One capability card in list or grid view. Read-only agents keep their
- * controls in place but disabled, so the layout matches the prototype while the
- * write boundary stays DSH-only.
+ * One capability card in list or grid view. Scope chips name the agents that
+ * actually have this capability; the switch, restart and uninstall stay in
+ * place and disable when the write is not allowed.
  */
 import type { CSSProperties, MouseEvent, ReactNode } from 'react'
 import type { AgentView, CapabilityItem } from '../../shared/types.js'
 import { Icon } from '../icons.js'
 import type { HubStore } from '../store.js'
-import { Avatar, ScopeChips, StatusBadge } from './common.js'
+import { Avatar, CatalogMark, ScopeChips, StatusBadge } from './common.js'
 import { agentsById, DSH_ONLY_HINT, inDsh, sourceText, targetId, toolText } from '../view.js'
 
 /** Stop a nested control from opening the drawer. */
@@ -24,11 +24,13 @@ function isolate(action: () => void): (event: MouseEvent) => void {
  * @param props - item, agent views and actions.
  * @returns the card.
  */
-export function CapabilityCard({ item, agents, store, bridgeMissing }: {
+export function CapabilityCard({ item, agents, store, bridgeMissing, compact = false }: {
   item: CapabilityItem
   agents: AgentView[]
   store: HubStore
   bridgeMissing: boolean
+  /** Tight row used by the global band, where the job is scanning rather than managing. */
+  compact?: boolean
 }): ReactNode {
   const byId = new Map(agents.map(agent => [agent.id, agent]))
   const owner = byId.get(item.owner)
@@ -41,10 +43,12 @@ export function CapabilityCard({ item, agents, store, bridgeMissing }: {
 
   const open = (): void => store.openItem(item.key)
   const readonlyReason = item.managed.readOnlyReason ?? DSH_ONLY_HINT
+  const description = item.description.length > 0 ? item.description : '暂无描述'
+  const showDescription = !compact || (item.description.length > 0 && item.description !== '未提供描述')
 
   return (
     <article
-      className="ch-card"
+      className={compact ? 'ch-card ch-compact' : 'ch-card'}
       role="button"
       tabIndex={0}
       aria-label={`查看 ${item.name} 详情`}
@@ -61,7 +65,9 @@ export function CapabilityCard({ item, agents, store, bridgeMissing }: {
         <div className="ch-card-title">
           <h3>{item.name}</h3>
           <StatusBadge item={item} />
-          {skill ? <span className="ch-badge ch-brand">Skill</span> : (
+          {compact ? <span className="ch-badge">{item.sourceLabel}</span> : skill ? (
+            <span className="ch-badge ch-brand">Skill</span>
+          ) : (
             <span className="ch-badge">{item.transport === 'streamable-http' ? 'HTTP' : 'stdio'}</span>
           )}
           {owner !== undefined && item.owner !== 'dsh' ? (
@@ -71,17 +77,20 @@ export function CapabilityCard({ item, agents, store, bridgeMissing }: {
             </span>
           ) : null}
         </div>
-        <p className="ch-card-desc">{item.description.length > 0 ? item.description : '暂无描述'}</p>
-        <div className="ch-meta">
-          <span>
-            <Icon name={skill ? 'folder' : 'bolt'} />
-            {toolText(item)}
-          </span>
-          {skill ? null : <span className="ch-mono">{targetId(item)}</span>}
-        </div>
+        {showDescription ? <p className="ch-card-desc">{description}</p> : null}
+        {skill ? <CatalogMark item={item} /> : null}
+        {compact ? null : (
+          <div className="ch-meta">
+            <span>
+              <Icon name={skill ? 'folder' : 'bolt'} />
+              {toolText(item)}
+            </span>
+            {skill ? null : <span className="ch-mono">{targetId(item)}</span>}
+          </div>
+        )}
       </div>
       <div className="ch-card-right">
-        <ScopeChips item={item} agents={agents} store={store} />
+        {compact ? null : <ScopeChips item={item} agents={agents} store={store} />}
         {bridgeMissing ? (
           installed
             ? <span className="ch-badge ch-ok">已同步到 DSH</span>

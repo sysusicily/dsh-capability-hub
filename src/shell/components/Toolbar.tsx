@@ -4,10 +4,18 @@
  */
 import type { ChangeEvent, ReactNode } from 'react'
 import type { CapabilityItem } from '../../shared/types.js'
-import { statusOptions } from '../../shared/filter.js'
+import { partitionReach, statusOptions } from '../../shared/filter.js'
 import { Icon } from '../icons.js'
 import type { HubState, HubStore } from '../store.js'
 import { inDsh } from '../view.js'
+
+/** Count line. On the DSH page a global remainder stays visible even while the band is closed. */
+function resultLabel(scope: HubState['filter']['scope'], visible: CapabilityItem[]): string {
+  if (scope !== 'dsh') return `${visible.length} 项`
+  const parts = partitionReach(visible)
+  if (parts.global.length === 0) return `${visible.length} 项`
+  return `本 Agent ${parts.agent.length} · 全局 ${parts.global.length}`
+}
 
 /**
  * The toolbar above the list.
@@ -98,7 +106,7 @@ export function Toolbar({ state, store, visible }: {
         <option value="name">按名称</option>
         <option value="status">按状态</option>
       </select>
-      <div className="ch-result-count">{visible.length} 项</div>
+      <div className="ch-result-count">{resultLabel(filter.scope, visible)}</div>
       <div className="ch-viewtoggle" role="group" aria-label="视图">
         <button
           type="button"

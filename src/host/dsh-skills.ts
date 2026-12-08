@@ -7,7 +7,8 @@ import { spawn } from 'node:child_process'
 import {
   copyFile, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat,
 } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-skill'
 import type { SkillSummary } from '@deepseek-ai/dsh-skill'
@@ -16,10 +17,12 @@ import type {
 } from '../shared/types.js'
 import { capabilityKey, isSkillName, normalizeSkillKey } from '../shared/keys.js'
 import { hubError, errorText } from '../shared/errors.js'
-import { InputError, parseSkillInstallInput } from '../shared/parse.js'
+import { InputError, parseSkillArchiveInput, parseSkillInstallInput } from '../shared/parse.js'
 import {
-  assertInside, exists, MAX_SKILL_BYTES, MAX_SKILL_FILES, MAX_SKILL_TOTAL_BYTES, SKILL_CONTENT_LIMIT, writeFileAtomic,
+  assertInside, exists, expandHome, MAX_SKILL_BYTES, MAX_SKILL_FILES, MAX_SKILL_TOTAL_BYTES, SKILL_CONTENT_LIMIT, writeFileAtomic,
 } from './util.js'
+import { MAX_SKILL_ARCHIVE_BYTES } from '../shared/limits.js'
+import { extractSkillArchive } from './skill-archive.js'
 import { bodyExcerpt, isDirectory, parseSkillDocument } from './interop/skills.js'
 import { MASK_PROVIDER, type DisabledEntry, type DisabledManifest } from './skills-state.js'
 import type { ActivityLog } from './activity.js'
@@ -28,6 +31,46 @@ import type { UndoRegistry } from './undo.js'
 
 /** Name of the directory under `$DSH_HOME`. */
 export const SKILLS_DIR = 'skills'
+
+/** A skill copied into the user skills root under its frontmatter name. */
+interface InstalledSkill {
+  name: string
+  target: string
+}
+
+/** The opaque identity an agent-preset scope is keyed by (`dsh-scope`'s `ScopeKey`). */
+type ScopeKey = object
+
+/** One retained agent-preset revision read through a lease, which releases its reference. */
+interface PresetScopeLease {
+  readonly key: ScopeKey
+}
+
+/** One row of the Host's agent-preset roster. */
+interface PresetRow {
+  readonly id: string
+  readonly broken?: string | undefined
+}
+
+/**
+ * The subset of `ctx.agentPresets` this adapter reads. Kept structural so the
+ * adapter still runs on deployments that mount no preset registry.
+ */
+interface PresetRoster {
+  list(): Promise<readonly PresetRow[]>
+  acquireScope(id?: string): Promise<PresetScopeLease>
+}
+
+/** `Symbol.asyncDispose`, read structurally because the pinned TS lib may predate it. */
+const ASYNC_DISPOSE: symbol | undefined = (Symbol as unknown as { asyncDispose?: symbol }).asyncDispose
+
+/** Release one preset lease; an absent or failing disposer leaves the revision retained for agents. */
+async function releaseLease(lease: PresetScopeLease): Promise<void> {
+  if (ASYNC_DISPOSE === undefined) return
+  const dispose = (lease as unknown as Record<symbol, unknown>)[ASYNC_DISPOSE]
+  if (typeof dispose !== 'function') return
+  await (dispose as () => Promise<void>).call(lease).catch(() => {})
+}
 
 interface AdapterDeps {
   ctx: Context
@@ -104,6 +147,8 @@ async function gitClone(url: string, destination: string): Promise<void> {
   await new Promise<void>((resolvePromise, reject) => {
     const child = spawn('git', ['clone', '--depth', '1', '--', url, destination], {
       stdio: ['ignore', 'ignore', 'pipe'],
+      // No terminal is attached; a credential prompt would otherwise stall until the timeout.
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     })
     let stderr = ''
     const timer = setTimeout(() => {
@@ -189,10 +234,74 @@ export class DshSkillsAdapter {
     }
   }
 
-  /** Snapshot the registry for the page's working directory. */
+  /** The Host's agent-preset roster, when this deployment mounts one. */
+  private presetRoster(): PresetRoster | undefined {
+    const lookup = (this.ctx as { get?: (name: string) => unknown }).get
+    if (lookup === undefined) return undefined
+    const roster = lookup.call(this.ctx, 'agentPresets') as Partial<PresetRoster> | undefined
+    return typeof roster?.list === 'function' && typeof roster.acquireScope === 'function'
+      ? roster as PresetRoster
+      : undefined
+  }
+
+  /**
+   * Read the registry across the layers an Agent actually sees: the global
+   * layer, then every agent preset's standing scope.
+   *
+   * Web and desktop profiles disable the Host `skill-filesystem` row and mount
+   * local discovery inside each preset, so a global-only read publishes just the
+   * deployment-registered skills and hides everything under `~/.dsh/skills`, the
+   * project roots and the `AGENTS` roots. Each preset is read through a scope
+   * lease and merged by normalized name with the nearest view winning, except
+   * that a disabled mask keeps the card's disabled state.
+   * @returns the merged summaries plus the names a preset still publishes while
+   * a global mask hides them.
+   */
+  private async observe(): Promise<{ skills: SkillSummary[], unenforced: Set<string> }> {
+    const merged = new Map<string, SkillSummary>()
+    const unenforced = new Set<string>()
+    const view = await this.ctx.skills.snapshot({ cwd: this.workspaceRoot })
+    for (const skill of view.skills) merged.set(normalizeSkillKey(skill.name), skill)
+    const presets = this.presetRoster()
+    if (presets !== undefined) {
+      let roster: readonly PresetRow[] = []
+      try {
+        roster = await presets.list()
+      } catch {
+        roster = []
+      }
+      for (const preset of roster) {
+        if (preset.broken !== undefined) continue
+        let lease: PresetScopeLease
+        try {
+          lease = await presets.acquireScope(preset.id)
+        } catch {
+          continue
+        }
+        try {
+          const view = await this.ctx.skills.snapshot({ cwd: this.workspaceRoot, scope: lease.key })
+          for (const skill of view.skills) {
+            const key = normalizeSkillKey(skill.name)
+            if (merged.get(key)?.provider === MASK_PROVIDER) {
+              unenforced.add(key)
+              continue
+            }
+            merged.set(key, skill)
+          }
+        } catch {
+          // A preset whose scope publishes no skill registry contributes nothing.
+        } finally {
+          await releaseLease(lease)
+        }
+      }
+    }
+    return { skills: [...merged.values()], unenforced }
+  }
+
+  /** Snapshot the registry for the page's working directory; a broken registry reads as empty. */
   private async snapshot(): Promise<SkillSummary[]> {
     try {
-      return (await this.ctx.skills.snapshot({ cwd: this.workspaceRoot })).skills
+      return (await this.observe()).skills
     } catch {
       return []
     }
@@ -207,6 +316,8 @@ export class DshSkillsAdapter {
     options: {
       disabled: boolean
       stale?: boolean
+      /** A nearer preset still publishes this skill, so the model catalog keeps it. */
+      unenforced?: boolean
       modelInvocable: boolean
       userInvocable: boolean
     },
@@ -221,6 +332,7 @@ export class DshSkillsAdapter {
       modelInvocable: options.modelInvocable,
       userInvocable: options.userInvocable,
       source,
+      ...(options.unenforced === true ? { unenforced: true } : {}),
     }
     return {
       key,
@@ -257,16 +369,16 @@ export class DshSkillsAdapter {
     const loaded = await this.manifest.load()
     warnings.push(...loaded.warnings)
     const disabled = new Map(loaded.entries.map(entry => [normalizeSkillKey(entry.name), entry]))
-    let summaries: SkillSummary[] = []
+    let observed: { skills: SkillSummary[], unenforced: Set<string> }
     try {
-      summaries = (await this.ctx.skills.snapshot({ cwd: this.workspaceRoot })).skills
+      observed = await this.observe()
     } catch (error) {
       warnings.push(`Skill 目录不可用：${errorText(error)}`)
       return { items: [], warnings }
     }
     const items: CapabilityItem[] = []
     const seen = new Set<string>()
-    for (const summary of summaries) {
+    for (const summary of observed.skills) {
       const key = normalizeSkillKey(summary.name)
       seen.add(key)
       const entry = disabled.get(key)
@@ -274,11 +386,15 @@ export class DshSkillsAdapter {
       if (entry !== undefined && !masked) {
         warnings.push(`Skill「${summary.name}」的停用记录没有生效，可重新启用清理。`)
       }
+      if (masked && observed.unenforced.has(key)) {
+        warnings.push(`Skill「${summary.name}」已停用，但 Agent preset 层仍发布同名 Skill，Agent 内依然可见。`)
+      }
       const path = masked ? entry?.path ?? summary.path : summary.path
       const source = masked ? entry?.source ?? summary.source : summary.source
       items.push(this.itemFor(summary.name, masked ? entry?.description ?? summary.description : summary.description, path, source, {
         disabled: masked,
         ...(entry !== undefined && !masked ? { stale: true } : {}),
+        unenforced: masked && observed.unenforced.has(key),
         modelInvocable: summary.invocation.modelInvocable,
         userInvocable: summary.invocation.userInvocable,
       }))
@@ -354,17 +470,31 @@ export class DshSkillsAdapter {
     })
   }
 
-  /** Read and validate the frontmatter of one source document. */
-  private async validateDocument(text: string, name: string, stage: string): Promise<void> {
+  /**
+   * Validate the frontmatter of one source document and settle the install
+   * name: the frontmatter `name` wins, and a requested name must agree with it.
+   */
+  private validateDocument(text: string, requested: string | undefined, stage: string): string {
     const document = parseSkillDocument(text)
-    if (document.name !== name) {
-      throw hubError('capability-hub/install-failed', `frontmatter name 必须是「${name}」，实际是「${document.name ?? '未声明'}」`, {
+    const declared = document.name?.trim()
+    if (declared === undefined || declared.length === 0) {
+      throw hubError('capability-hub/install-failed', 'SKILL.md 的 frontmatter 缺少 name', {
         stage,
-        message: 'frontmatter name mismatch',
+        message: 'frontmatter name missing',
       })
     }
-    if (!isSkillName(document.name)) {
-      throw hubError('capability-hub/install-failed', 'frontmatter name 必须是 kebab-case', { stage, message: 'invalid skill name' })
+    if (!isSkillName(declared)) {
+      throw hubError('capability-hub/install-failed', `SKILL.md 的 frontmatter name「${declared}」必须是 kebab-case`, {
+        stage,
+        message: 'invalid skill name',
+      })
+    }
+    if (requested !== undefined && requested !== declared) {
+      throw hubError(
+        'capability-hub/install-failed',
+        `技能名称「${requested}」与 SKILL.md 中的 name「${declared}」不一致；清空技能名称即可按「${declared}」安装`,
+        { stage, message: 'frontmatter name mismatch' },
+      )
     }
     if ((document.description ?? '').trim().length === 0) {
       throw hubError('capability-hub/install-failed', 'frontmatter 必须包含 description', {
@@ -372,11 +502,36 @@ export class DshSkillsAdapter {
         message: 'frontmatter description missing',
       })
     }
+    return declared
+  }
+
+  /**
+   * Refuse a name that already exists as `<name>/` or `<name>.md`, or that any
+   * registry source (project, bundled, agents, a disabled mask) already publishes.
+   */
+  private async assertNameFree(name: string): Promise<void> {
+    const key = capabilityKey('skill', name)
+    if (await exists(join(this.root, name)) || await exists(join(this.root, `${name}.md`))) {
+      throw hubError('capability-hub/conflict', `Skill「${name}」已存在，不会覆盖`, { key })
+    }
+    const existing = (await this.snapshot()).find(item => normalizeSkillKey(item.name) === normalizeSkillKey(name))
+    if (existing !== undefined) {
+      await this.manifest.load()
+      const source = existing.provider === MASK_PROVIDER
+        ? this.manifest.find(name)?.source ?? existing.source
+        : existing.source
+      throw hubError('capability-hub/conflict', `Skill「${name}」已存在于「${skillSourceLabel(source)}」，不会重复安装`, { key })
+    }
+  }
+
+  /** Resolve a user-typed local path, expanding `~`. */
+  private localPath(source: string): string {
+    return resolve(expandHome(source.trim(), homedir()))
   }
 
   /** Copy one directory source into the user skills root. */
-  private async installDirectory(source: string, name: string): Promise<string> {
-    const directory = resolve(source)
+  private async installDirectory(source: string, requested: string | undefined): Promise<InstalledSkill> {
+    const directory = this.localPath(source)
     if (!(await isDirectory(directory))) {
       throw hubError('capability-hub/install-failed', `目录不存在：${directory}`, { stage: 'read-source', message: 'directory missing' })
     }
@@ -385,31 +540,33 @@ export class DshSkillsAdapter {
       throw hubError('capability-hub/install-failed', `目录中没有 SKILL.md：${directory}`, { stage: 'validate', message: 'SKILL.md missing' })
     }
     const body = await readFile(documentPath, 'utf8')
-    await this.validateDocument(body, name, 'validate')
+    const name = this.validateDocument(body, requested, 'validate')
     const state = { bytes: 0, files: 0 }
     await measure(directory, state)
+    await this.assertNameFree(name)
     const target = join(this.root, name)
-    if (await exists(target)) {
-      throw hubError('capability-hub/conflict', `Skill「${name}」已存在，不会覆盖`, { key: capabilityKey('skill', name) })
-    }
     await mkdir(this.root, { recursive: true })
     try {
       await cp(directory, target, {
         recursive: true,
         dereference: false,
-        filter: sourcePath => !sourcePath.includes(`${join(directory, '.git')}`) && !sourcePath.includes('node_modules'),
+        filter: (sourcePath) => {
+          const relativePath = relative(directory, sourcePath)
+          return !relativePath.split(sep).some(segment => segment === '.git' || segment === 'node_modules')
+        },
       })
       await assertLinksInside(target)
     } catch (error) {
       await rm(target, { recursive: true, force: true }).catch(() => {})
       throw error
     }
-    return target
+    return { name, target }
   }
 
-  /** Copy one flat `.md` source into the user skills root. */
-  private async installFile(source: string, name: string): Promise<string> {
-    const file = resolve(source)
+  /** Copy one flat `.md` source into the user skills root; a `SKILL.md` path installs its directory. */
+  private async installFile(source: string, requested: string | undefined): Promise<InstalledSkill> {
+    const file = this.localPath(source)
+    if (basename(file) === 'SKILL.md') return this.installDirectory(dirname(file), requested)
     if (!file.endsWith('.md')) {
       throw hubError('capability-hub/install-failed', '单文件来源必须是 .md 文件', { stage: 'validate', message: 'not markdown' })
     }
@@ -418,21 +575,19 @@ export class DshSkillsAdapter {
       throw hubError('capability-hub/install-failed', `文件不存在：${file}`, { stage: 'read-source', message: 'file missing' })
     }
     if (info.size > MAX_SKILL_TOTAL_BYTES) {
-      throw hubError('capability-hub/install-failed', 'Skill 文件超过 10MB', { stage: 'validate', message: 'too large' })
+      throw hubError('capability-hub/install-failed', `Skill 文件超过 ${MAX_SKILL_TOTAL_BYTES / (1024 * 1024)}MB`, { stage: 'validate', message: 'too large' })
     }
     const text = await readFile(file, 'utf8')
-    await this.validateDocument(text, name, 'validate')
+    const name = this.validateDocument(text, requested, 'validate')
+    await this.assertNameFree(name)
     const target = join(this.root, `${name}.md`)
-    if (await exists(target) || await exists(join(this.root, name))) {
-      throw hubError('capability-hub/conflict', `Skill「${name}」已存在，不会覆盖`, { key: capabilityKey('skill', name) })
-    }
     await mkdir(this.root, { recursive: true })
     await copyFile(file, target)
-    return target
+    return { name, target }
   }
 
   /** Clone a git source into a temporary directory and install it as a directory. */
-  private async installGit(url: string, name: string): Promise<string> {
+  private async installGit(url: string, name: string | undefined): Promise<InstalledSkill> {
     const parsed = parseGitSource(url)
     const temporary = join(this.dshHome, 'capability-hub', 'tmp', `clone-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`)
     await mkdir(dirname(temporary), { recursive: true })
@@ -468,6 +623,27 @@ export class DshSkillsAdapter {
   }
 
   /**
+   * Finish an install that already produced `target`: clear any disabled record,
+   * wait for the registry, then hand back a single undo token.
+   */
+  private async finishInstall({ name, target }: InstalledSkill): Promise<InstallResult> {
+    await this.manifest.remove(name)
+    this.invalidate()
+    const pendingRefresh = !(await this.waitForSkill(name))
+    const undoToken = this.undo.register(async () => {
+      await rm(target, { recursive: true, force: true })
+      await this.manifest.remove(name)
+      this.invalidate()
+    })
+    this.activity.append('install', `安装 Skill「${name}」`, true)
+    return {
+      items: [{ key: capabilityKey('skill', name), name, ok: true }],
+      undoToken,
+      ...(pendingRefresh ? { pendingRefresh } : {}),
+    }
+  }
+
+  /**
    * Install one skill from a directory, a flat markdown file or a Git URL.
    * @param value - install request from the Client.
    * @returns the per-item result and refresh hint.
@@ -476,24 +652,54 @@ export class DshSkillsAdapter {
     const input: SkillInstallInput = parseSkillInstallInput(value)
     return this.queue.run(async () => {
       const source: SkillSourceInput = input.source
-      const target = source.kind === 'directory'
+      const installed = source.kind === 'directory'
         ? await this.installDirectory(source.value, input.name)
         : source.kind === 'file'
           ? await this.installFile(source.value, input.name)
           : await this.installGit(source.value, input.name)
-      await this.manifest.remove(input.name)
-      this.invalidate()
-      const pendingRefresh = !(await this.waitForSkill(input.name))
-      const undoToken = this.undo.register(async () => {
-        await rm(target, { recursive: true, force: true })
-        await this.manifest.remove(input.name)
-        this.invalidate()
-      })
-      this.activity.append('install', `安装 Skill「${input.name}」`, true)
-      return {
-        items: [{ key: capabilityKey('skill', input.name), name: input.name, ok: true }],
-        undoToken,
-        ...(pendingRefresh ? { pendingRefresh } : {}),
+      return this.finishInstall(installed)
+    })
+  }
+
+  /**
+   * Install one skill from an uploaded zip / tar / tar.gz archive.
+   * @param value - `{ name, fileName, data }` with base64 `data`.
+   * @returns the per-item result and refresh hint.
+   */
+  async installArchive(value: unknown): Promise<InstallResult> {
+    const input = parseSkillArchiveInput(value)
+    return this.queue.run(async () => {
+      const bytes = Buffer.from(input.data, 'base64')
+      if (bytes.byteLength === 0) {
+        throw hubError('capability-hub/invalid-input', '压缩包为空', { field: 'data' })
+      }
+      if (bytes.byteLength > MAX_SKILL_ARCHIVE_BYTES) {
+        throw hubError('capability-hub/invalid-input', `压缩包超过 ${MAX_SKILL_ARCHIVE_BYTES / (1024 * 1024)}MB`, { field: 'data' })
+      }
+      const temporary = join(
+        this.dshHome,
+        'capability-hub',
+        'tmp',
+        `archive-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      )
+      await mkdir(temporary, { recursive: true })
+      try {
+        let directory: string
+        try {
+          directory = (await extractSkillArchive({
+            data: bytes,
+            fileName: input.fileName,
+            destination: temporary,
+          })).directory
+        } catch (error) {
+          throw hubError('capability-hub/install-failed', `压缩包解压失败：${errorText(error)}`, {
+            stage: 'extract',
+            message: errorText(error),
+          })
+        }
+        return await this.finishInstall(await this.installDirectory(directory, input.name))
+      } finally {
+        await rm(temporary, { recursive: true, force: true }).catch(() => {})
       }
     })
   }
@@ -583,7 +789,11 @@ export class DshSkillsAdapter {
   /** Force a fresh registry observation after an install or external change. */
   async refresh(): Promise<void> {
     this.invalidate()
-    await this.ctx.skills.list({ cwd: this.workspaceRoot }).catch(() => [])
+    try {
+      await this.observe()
+    } catch {
+      // An unreadable registry surfaces on the next page build.
+    }
   }
 
   /**

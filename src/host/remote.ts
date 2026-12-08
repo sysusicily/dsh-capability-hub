@@ -199,6 +199,16 @@ export class CapabilityHubRemote extends TypertRemoteService {
     }
   }
 
+  /** Install one skill from an uploaded zip / tar.gz archive. */
+  @Remote
+  async installSkillArchive(input: unknown): Promise<InstallResult> {
+    try {
+      return await this.deps.skills.installArchive(input)
+    } finally {
+      this.touch()
+    }
+  }
+
   /** Remove one user-installed skill. */
   @Remote
   async removeSkill(name: string): Promise<MutationResult> {

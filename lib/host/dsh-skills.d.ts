@@ -36,7 +36,23 @@ export declare class DshSkillsAdapter {
     private insideSkillsRoot;
     /** Whether a discovered skill can be removed (its files are ours to move). */
     private canRemovePath;
-    /** Snapshot the registry for the page's working directory. */
+    /** The Host's agent-preset roster, when this deployment mounts one. */
+    private presetRoster;
+    /**
+     * Read the registry across the layers an Agent actually sees: the global
+     * layer, then every agent preset's standing scope.
+     *
+     * Web and desktop profiles disable the Host `skill-filesystem` row and mount
+     * local discovery inside each preset, so a global-only read publishes just the
+     * deployment-registered skills and hides everything under `~/.dsh/skills`, the
+     * project roots and the `AGENTS` roots. Each preset is read through a scope
+     * lease and merged by normalized name with the nearest view winning, except
+     * that a disabled mask keeps the card's disabled state.
+     * @returns the merged summaries plus the names a preset still publishes while
+     * a global mask hides them.
+     */
+    private observe;
+    /** Snapshot the registry for the page's working directory; a broken registry reads as empty. */
     private snapshot;
     /** Build one card item for a skill summary or a stale manifest entry. */
     private itemFor;
@@ -55,11 +71,21 @@ export declare class DshSkillsAdapter {
      * @returns the mutation result with an undo token.
      */
     setEnabled(name: string, enabled: boolean): Promise<MutationResult>;
-    /** Read and validate the frontmatter of one source document. */
+    /**
+     * Validate the frontmatter of one source document and settle the install
+     * name: the frontmatter `name` wins, and a requested name must agree with it.
+     */
     private validateDocument;
+    /**
+     * Refuse a name that already exists as `<name>/` or `<name>.md`, or that any
+     * registry source (project, bundled, agents, a disabled mask) already publishes.
+     */
+    private assertNameFree;
+    /** Resolve a user-typed local path, expanding `~`. */
+    private localPath;
     /** Copy one directory source into the user skills root. */
     private installDirectory;
-    /** Copy one flat `.md` source into the user skills root. */
+    /** Copy one flat `.md` source into the user skills root; a `SKILL.md` path installs its directory. */
     private installFile;
     /** Clone a git source into a temporary directory and install it as a directory. */
     private installGit;
@@ -68,11 +94,22 @@ export declare class DshSkillsAdapter {
     /** Wait for the filesystem watcher to publish a new skill, bounded. */
     private waitForSkill;
     /**
+     * Finish an install that already produced `target`: clear any disabled record,
+     * wait for the registry, then hand back a single undo token.
+     */
+    private finishInstall;
+    /**
      * Install one skill from a directory, a flat markdown file or a Git URL.
      * @param value - install request from the Client.
      * @returns the per-item result and refresh hint.
      */
     install(value: unknown): Promise<InstallResult>;
+    /**
+     * Install one skill from an uploaded zip / tar / tar.gz archive.
+     * @param value - `{ name, fileName, data }` with base64 `data`.
+     * @returns the per-item result and refresh hint.
+     */
+    installArchive(value: unknown): Promise<InstallResult>;
     /**
      * Remove one user-installed skill by moving its files into the trash.
      * @param name - skill name.

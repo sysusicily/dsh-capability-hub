@@ -22,6 +22,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
         'capabilityHub/probeMcp'(name: string): Promise<RemoteResult<ProbeView>>;
         'capabilityHub/getMcpDraft'(name: string): Promise<RemoteResult<McpEditDraft>>;
         'capabilityHub/installSkill'(input: unknown): Promise<RemoteResult<InstallResult>>;
+        'capabilityHub/installSkillArchive'(input: unknown): Promise<RemoteResult<InstallResult>>;
         'capabilityHub/removeSkill'(name: string): Promise<RemoteResult<MutationResult>>;
         'capabilityHub/setSkillEnabled'(name: string, enabled: boolean): Promise<RemoteResult<MutationResult>>;
         'capabilityHub/restartSkill'(name: string): Promise<RemoteResult<MutationResult>>;

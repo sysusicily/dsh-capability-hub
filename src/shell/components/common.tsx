@@ -3,6 +3,7 @@
  */
 import type { CSSProperties, MouseEvent, ReactNode } from 'react'
 import type { AgentView, CapabilityItem } from '../../shared/types.js'
+import { skillCatalogNote } from '../../shared/filter.js'
 import { Icon } from '../icons.js'
 import { colorFor, initialOf, READ_ONLY_HINT, statusLabel, statusTone } from '../view.js'
 import type { HubStore } from '../store.js'
@@ -20,6 +21,21 @@ export function Avatar({ name, skill }: { name: string; skill: boolean }): React
   )
 }
 
+/**
+ * Badge and one-line reason for a skill the model catalog omits, or for a
+ * disable that did not actually remove it from `<available_skills>`.
+ */
+export function CatalogMark({ item }: { item: CapabilityItem }): ReactNode {
+  const note = skillCatalogNote(item)
+  if (note?.label === undefined || note.detail === undefined) return null
+  return (
+    <p className="ch-catalog-note">
+      <span className={note.listed ? 'ch-badge ch-info' : 'ch-badge ch-warn'}>{note.label}</span>
+      <span>{note.detail}</span>
+    </p>
+  )
+}
+
 /** Status chip with the prototype's dot. */
 export function StatusBadge({ item }: { item: CapabilityItem }): ReactNode {
   const tone = statusTone(item)
@@ -31,7 +47,15 @@ export function StatusBadge({ item }: { item: CapabilityItem }): ReactNode {
   )
 }
 
-/** The DSH + third-party installation chips. */
+/** How many third-party chips stay visible before the rest collapse to a count. */
+const VISIBLE_SCOPE_CHIPS = 4
+
+/**
+ * Where this capability is installed.
+ * Uninstalled third-party agents are omitted: a plus for each of them reads as
+ * noise, and those rows are read-only anyway. A missing DSH install stays as
+ * one `+ DSH` chip, the only write the page can offer.
+ */
 export function ScopeChips({ item, agents, store, disabled }: {
   item: CapabilityItem
   agents: AgentView[]
@@ -42,36 +66,58 @@ export function ScopeChips({ item, agents, store, disabled }: {
     event.preventDefault()
     event.stopPropagation()
   }
+  const dsh = agents.find(agent => agent.id === 'dsh')
+  const dshInstalled = dsh !== undefined && item.installedScopes.includes('dsh')
+  const dshWritable = dsh !== undefined && dsh.writable && !(disabled ?? false)
+  const others = agents.filter(agent => agent.id !== 'dsh' && item.installedScopes.includes(agent.id))
+  const overflow = others.length > VISIBLE_SCOPE_CHIPS ? others.slice(VISIBLE_SCOPE_CHIPS) : []
+  const shown = overflow.length > 0 ? others.slice(0, VISIBLE_SCOPE_CHIPS) : others
+  const dshLabel = dsh === undefined
+    ? ''
+    : dshInstalled
+      ? `从 ${dsh.name} 卸载`
+      : `安装到 ${dsh.name}`
+
   return (
-    <div className="ch-scopeline" title="安装范围">
-      {agents.map((agent) => {
-        const installed = item.installedScopes.includes(agent.id)
-        const writable = agent.id === 'dsh' && agent.writable && !(disabled ?? false)
-        const tooltip = !agent.writable
-          ? READ_ONLY_HINT
-          : installed
-            ? `从 ${agent.name} 卸载`
-            : `安装到 ${agent.name}`
+    <div className="ch-scopeline" aria-label="安装范围">
+      {dsh !== undefined ? (
+        <button
+          type="button"
+          className={dshInstalled ? 'ch-chip on' : 'ch-chip add'}
+          disabled={!dshWritable}
+          title={dshLabel}
+          aria-label={dshLabel}
+          onClick={(event) => {
+            stop(event)
+            if (!dshWritable) return
+            if (dshInstalled) store.openUninstall(item.key)
+            else void store.installKey(item.key)
+          }}
+        >
+          {dshInstalled ? dsh.short : `+ ${dsh.short}`}
+        </button>
+      ) : null}
+      {shown.map((agent) => {
+        const label = `${agent.name}已安装。${READ_ONLY_HINT}`
         return (
           <button
             key={agent.id}
             type="button"
-            className={installed ? 'ch-chip on' : 'ch-chip add'}
-            style={installed ? undefined : ({ '--ch-agent': agent.color } as CSSProperties)}
-            disabled={!writable}
-            title={tooltip}
-            aria-label={tooltip}
-            onClick={(event) => {
-              stop(event)
-              if (!writable) return
-              if (installed) store.openUninstall(item.key)
-              else void store.installKey(item.key)
-            }}
+            className="ch-chip ext"
+            style={{ '--ch-agent': agent.color, color: agent.color, borderColor: agent.color } as CSSProperties}
+            disabled
+            title={label}
+            aria-label={label}
           >
-            {installed ? agent.short : '+'}
+            {agent.short}
           </button>
         )
       })}
+      {overflow.length > 0 ? (
+        <span className="ch-chip more" title={overflow.map(agent => agent.name).join('、')}>
+          +{overflow.length}
+        </span>
+      ) : null}
     </div>
   )
 }

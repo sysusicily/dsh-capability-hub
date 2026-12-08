@@ -54,6 +54,8 @@ export declare class CapabilityHubRemote extends TypertRemoteService {
     getMcpDraft(name: string): Promise<McpEditDraft>;
     /** Install one skill from a directory, file or Git URL. */
     installSkill(input: unknown): Promise<InstallResult>;
+    /** Install one skill from an uploaded zip / tar.gz archive. */
+    installSkillArchive(input: unknown): Promise<InstallResult>;
     /** Remove one user-installed skill. */
     removeSkill(name: string): Promise<MutationResult>;
     /** Mask or unmask one skill. */

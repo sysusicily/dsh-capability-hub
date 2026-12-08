@@ -7,7 +7,7 @@
 import type { RemoteResult, TypertRemoteNamespace } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   BulkImportResult, CatalogItem, HubSnapshot, InstallResult, McpEditDraft,
-  MutationResult, ParsedMcpPreview, ProbeView, SkillContentView, SkillInstallInput,
+  MutationResult, ParsedMcpPreview, ProbeView, SkillArchiveInstallInput, SkillContentView, SkillInstallInput,
   UndoResult,
 } from '../shared/types.js'
 
@@ -54,6 +54,7 @@ export interface HubApi {
   probeMcp(name: string): Promise<ProbeView>
   getMcpDraft(name: string): Promise<McpEditDraft>
   installSkill(input: SkillInstallInput): Promise<InstallResult>
+  installSkillArchive(input: SkillArchiveInstallInput): Promise<InstallResult>
   removeSkill(name: string): Promise<MutationResult>
   setSkillEnabled(name: string, enabled: boolean): Promise<MutationResult>
   restartSkill(name: string): Promise<MutationResult>
@@ -107,6 +108,9 @@ export function createApi(face: CapabilityHubFace): HubApi {
     },
     async installSkill(input) {
       return unwrap(await face.installSkill(input))
+    },
+    async installSkillArchive(input) {
+      return unwrap(await face.installSkillArchive(input))
     },
     async removeSkill(name) {
       return unwrap(await face.removeSkill(name))

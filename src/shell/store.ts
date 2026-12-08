@@ -6,7 +6,7 @@
  */
 import type {
   AgentId, BulkImportResult, CapabilityItem, CapabilityKind, CapabilityStatus, CatalogItem,
-  HubSnapshot, InstallItemResult, InstallResult, ParsedMcpPreview, SkillInstallInput,
+  HubSnapshot, InstallItemResult, InstallResult, ParsedMcpPreview, SkillArchiveInstallInput, SkillInstallInput,
 } from '../shared/types.js'
 import { DEFAULT_FILTER, statsFor, visibleItems, type ViewFilter } from '../shared/filter.js'
 import { STATUS_LABEL } from '../shared/status.js'
@@ -56,6 +56,8 @@ export interface HubState {
   /** Immediate search-box value; `filter.query` follows after the debounce. */
   queryDraft: string
   listView: ListView
+  /** Whether the DSH page's global band is open. Search reveals it without flipping this. */
+  globalOpen: boolean
   selectedKey: string | null
   drawerOpen: boolean
   drawerTab: DrawerTab
@@ -73,6 +75,7 @@ const INITIAL: HubState = {
   filter: { ...DEFAULT_FILTER },
   queryDraft: '',
   listView: 'list',
+  globalOpen: false,
   selectedKey: null,
   drawerOpen: false,
   drawerTab: 'overview',
@@ -219,6 +222,7 @@ export class HubStore {
       },
       selectedKey: null,
       drawerOpen: false,
+      globalOpen: false,
     })
   }
 
@@ -267,6 +271,11 @@ export class HubStore {
 
   setListView(view: ListView): void {
     this.patch({ listView: view })
+  }
+
+  /** Open or close the global capability band on the DSH page. */
+  setGlobalOpen(open: boolean): void {
+    this.patch({ globalOpen: open })
   }
 
   // -------------------------------------------------------------------- drawer
@@ -583,6 +592,21 @@ export class HubStore {
   async installSkill(input: SkillInstallInput): Promise<void> {
     try {
       const result = await this.api.installSkill(input)
+      this.reportBulk(result, '已安装')
+      if (result.pendingRefresh === true) {
+        this.toast('已安装，等待目录刷新后出现在列表')
+      }
+      this.patch({ modal: null })
+      await this.afterMutation()
+    } catch (error) {
+      this.toast(errorText(error), 'error')
+      throw error
+    }
+  }
+
+  async installSkillArchive(input: SkillArchiveInstallInput): Promise<void> {
+    try {
+      const result = await this.api.installSkillArchive(input)
       this.reportBulk(result, '已安装')
       if (result.pendingRefresh === true) {
         this.toast('已安装，等待目录刷新后出现在列表')

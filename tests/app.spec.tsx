@@ -4,7 +4,7 @@
  * ⌘/Ctrl+K shortcut focuses search, Escape closes the drawer, the export
  * button writes a masked JSON blob, and the install dialog opens.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CapabilityHubPage } from '../src/shell/App.js'
 import type { HubApi } from '../src/shell/api.js'
@@ -120,6 +120,60 @@ describe('CapabilityHubPage', () => {
     expect(click).toHaveBeenCalled()
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock')
     expect(await screen.findByText(/已导出 1 项配置/)).toBeTruthy()
+  })
+
+  it('previews three skills per category and expands that category alone', async () => {
+    const skill = (name: string, source = 'user-dsh'): CapabilityItem => ({
+      ...item(),
+      key: `skill:${name}`,
+      kind: 'skill',
+      name,
+      description: `${name} skill`,
+      status: 'enabled',
+      source,
+      sourceLabel: source === 'user-agents' ? 'AGENTS · User' : 'DSH · User',
+      skill: { modelInvocable: true, userInvocable: true, source },
+      ...(source === 'user-agents' ? { target: `/Users/soso/.agents/skills/${name}/SKILL.md` } : {}),
+    })
+    const quiet: CapabilityItem = {
+      ...skill('quiet'),
+      description: 'user only',
+      skill: { modelInvocable: false, userInvocable: true, source: 'user-dsh' },
+    }
+    const agent = ['review', 'pdf', 'notes', 'lint'].map(name => skill(name))
+    const global = ['shared', 'alpha', 'beta', 'gamma'].map(name => skill(name, 'user-agents'))
+    render(<CapabilityHubPage api={fakeApi(snapshot([...agent, quiet, ...global]))} />)
+
+    const catalog = await screen.findByRole('region', { name: '有效技能' })
+    const own = screen.getByRole('region', { name: '本 Agent 的 Skill' })
+    const library = screen.getByRole('region', { name: '全局 Skill' })
+    const cards = (region: HTMLElement): HTMLElement[] => within(region).getAllByRole('button', { name: /查看 .+ 详情/ })
+
+    expect(cards(catalog)).toHaveLength(3)
+    expect(cards(own)).toHaveLength(3)
+    expect(cards(library)).toHaveLength(3)
+    expect(within(catalog).queryByRole('button', { name: '查看 gamma 详情' })).toBeNull()
+    expect(within(own).queryByText('模型不可调用')).toBeNull()
+
+    fireEvent.click(within(catalog).getByRole('button', { name: /更多/ }))
+    expect(cards(catalog).length).toBeGreaterThan(3)
+    expect(within(catalog).getAllByRole('button', { name: '收起' })).toHaveLength(2)
+    expect(within(catalog).getByRole('button', { name: '查看 gamma 详情' })).toBeTruthy()
+    expect(cards(own)).toHaveLength(3)
+    expect(cards(library)).toHaveLength(3)
+
+    fireEvent.click(within(catalog).getAllByRole('button', { name: '收起' })[0]!)
+    expect(cards(catalog)).toHaveLength(3)
+
+    fireEvent.click(within(own).getByRole('button', { name: /更多/ }))
+    expect(within(own).getByText('模型不可调用')).toBeTruthy()
+    expect(within(own).getByText(/disable-model-invocation/)).toBeTruthy()
+    expect(cards(library)).toHaveLength(3)
+
+    fireEvent.change(screen.getByLabelText('搜索'), { target: { value: 'gamma' } })
+    await waitFor(() => {
+      expect(within(library).getByRole('button', { name: '查看 gamma 详情' })).toBeTruthy()
+    })
   })
 
   it('opens the install dialog from the page header', async () => {

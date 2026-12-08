@@ -99,6 +99,10 @@ function fakeApi(initial: HubSnapshot): FakeApi {
       api.mutations.push(['installSkill', input])
       return { items: [{ key: 'skill:x', name: 'x', ok: true }] }
     },
+    async installSkillArchive(input) {
+      api.mutations.push(['installSkillArchive', input])
+      return { items: [{ key: 'skill:x', name: 'x', ok: true }] }
+    },
     async removeSkill(name) {
       api.mutations.push(['removeSkill', name])
       return { ok: true, message: `已卸载「${name}」`, undoToken: 'undo-skill' }
@@ -413,6 +417,20 @@ describe('HubStore mutations', () => {
     expect(store.getState().toasts.map(toast => toast.text)).toEqual(['已安装 1 项', '已安装，等待目录刷新后出现在列表'])
   })
 
+  it('passes an uploaded archive to the Host and closes the dialog', async () => {
+    const api = fakeApi(snapshot([]))
+    const store = await liveStore(api)
+    stores.push(store)
+    store.openInstall()
+    await store.installSkillArchive({ name: 'x', fileName: 'x.zip', data: 'UEsDBA==' })
+    expect(api.mutations[0]).toEqual([
+      'installSkillArchive',
+      { name: 'x', fileName: 'x.zip', data: 'UEsDBA==' },
+    ])
+    expect(store.getState().modal).toBeNull()
+    expect(store.getState().toasts[0]?.text).toBe('已安装 1 项')
+  })
+
   it('removes after confirmation only when the item is writable', async () => {
     const api = fakeApi(snapshot([item('mcp:github', 'GitHub')]))
     const store = await liveStore(api)
@@ -622,6 +640,7 @@ describe('store helpers', () => {
       filter: DEFAULT_FILTER,
       queryDraft: '',
       listView: 'list',
+      globalOpen: false,
       selectedKey: null,
       drawerOpen: false,
       drawerTab: 'overview',

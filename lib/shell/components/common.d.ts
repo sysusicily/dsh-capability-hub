@@ -9,11 +9,23 @@ export declare function Avatar({ name, skill }: {
     name: string;
     skill: boolean;
 }): ReactNode;
+/**
+ * Badge and one-line reason for a skill the model catalog omits, or for a
+ * disable that did not actually remove it from `<available_skills>`.
+ */
+export declare function CatalogMark({ item }: {
+    item: CapabilityItem;
+}): ReactNode;
 /** Status chip with the prototype's dot. */
 export declare function StatusBadge({ item }: {
     item: CapabilityItem;
 }): ReactNode;
-/** The DSH + third-party installation chips. */
+/**
+ * Where this capability is installed.
+ * Uninstalled third-party agents are omitted: a plus for each of them reads as
+ * noise, and those rows are read-only anyway. A missing DSH install stays as
+ * one `+ DSH` chip, the only write the page can offer.
+ */
 export declare function ScopeChips({ item, agents, store, disabled }: {
     item: CapabilityItem;
     agents: AgentView[];

@@ -12,7 +12,7 @@ import { Icon } from './icons.js'
 import type { HubApi } from './api.js'
 import { HubStore, selectStats, selectVisible } from './store.js'
 import { ensureStyles } from './styles.js'
-import { CapabilityCard } from './components/CapabilityCard.js'
+import { CapabilityList } from './components/CapabilityList.js'
 import { Drawer } from './components/Drawer.js'
 import { DialogHost, Scrim, Toasts } from './components/Dialogs.js'
 import { Portal, type ChSize } from './components/Portal.js'
@@ -56,7 +56,7 @@ function pageCopy(state: ReturnType<HubStore['getState']>): {
     return {
       eyebrow: '当前 profile',
       title: 'DSH 能力',
-      description: '查看与管理这个 profile 的 MCP 与 Skill，配置写入补丁层后约 1 秒热生效。',
+      description: '先看会写入模型目录的技能，再看这个 Agent 自己的技能和收起的全局技能。进不了目录的会标出原因。',
       crumb: 'DSH 能力',
     }
   }
@@ -132,7 +132,6 @@ export function CapabilityHubPage({ api }: { api: HubApi }): ReactNode {
   const copy = pageCopy(state)
   const missing = snapshot?.bridgeMissingCount ?? 0
   const warnings = snapshot?.warnings ?? []
-  const bridge = state.filter.scope === 'bridge'
 
   return (
     <div className="dsh-capability-hub" ref={root} data-ch-size={size}>
@@ -240,29 +239,7 @@ export function CapabilityHubPage({ api }: { api: HubApi }): ReactNode {
               </div>
 
               <Toolbar state={state} store={store} visible={visible} />
-
-              {visible.length === 0 ? (
-                <div className="ch-empty">
-                  <div className="ch-em-ico"><Icon name="search" /></div>
-                  <h3>没有匹配的能力</h3>
-                  <p>换个关键词，或清空筛选条件再试。</p>
-                  <button type="button" className="ch-btn ch-sm" onClick={() => store.clearFilters()}>
-                    清空筛选
-                  </button>
-                </div>
-              ) : (
-                <div className={state.listView === 'grid' ? 'ch-cards ch-grid' : 'ch-cards'}>
-                  {visible.map(item => (
-                    <CapabilityCard
-                      key={`${item.key}:${item.owner}`}
-                      item={item}
-                      agents={snapshot.agents}
-                      store={store}
-                      bridgeMissing={bridge}
-                    />
-                  ))}
-                </div>
-              )}
+              <CapabilityList state={state} store={store} visible={visible} agents={snapshot.agents} />
             </>
           )}
         </main>

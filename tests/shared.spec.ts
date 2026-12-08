@@ -13,10 +13,11 @@ import {
 } from '../src/shared/redact.js'
 import { mapMcpStatus, needsAttention, STATUS_LABEL, STATUS_TONE, toolCountOf } from '../src/shared/status.js'
 import {
-  bridgeMissingCount, DEFAULT_FILTER, inScope, installedExternally, statsFor, statusOptions, visibleItems,
+  bridgeMissingCount, capabilityReach, DEFAULT_FILTER, inScope, installedExternally, skillCatalogNote, statsFor, statusOptions, visibleItems,
 } from '../src/shared/filter.js'
 import {
-  InputError, isAgentId, parseIndices, parseKeys, parseMcpDraftInput, parseSkillInstallInput, parseTarget,
+  InputError, isAgentId, parseIndices, parseKeys, parseMcpDraftInput, parseSkillArchiveInput,
+  parseSkillInstallInput, parseTarget,
 } from '../src/shared/parse.js'
 import type { CapabilityItem, CapabilityStatus } from '../src/shared/types.js'
 
@@ -25,10 +26,11 @@ let sequence = 0
 function item(patch: Partial<CapabilityItem> & Pick<CapabilityItem, 'key' | 'name'>): CapabilityItem {
   sequence += 1
   const kind = patch.key.startsWith('skill:') ? 'skill' : 'mcp'
+  const { key, name, ...overrides } = patch
   return {
-    key: patch.key,
+    key,
     kind,
-    name: patch.name,
+    name,
     description: patch.description ?? '',
     status: patch.status ?? (kind === 'skill' ? 'enabled' : 'connected'),
     source: patch.source ?? 'user-dsh',
@@ -46,7 +48,7 @@ function item(patch: Partial<CapabilityItem> & Pick<CapabilityItem, 'key' | 'nam
       canRestart: true,
       canRemove: true,
     },
-    ...patch,
+    ...overrides,
   }
 }
 
@@ -318,6 +320,93 @@ describe('filtering, sorting and statistics', () => {
     expect(externalStats[3]?.value).toBe(1)
   })
 
+  it('counts agent MCP up front and puts every skill in the Skill headline', () => {
+    const bundled = item({
+      key: 'skill:bundled', name: 'Bundled', status: 'enabled', source: 'bundled', sourceLabel: 'DSH · Bundled',
+      skill: { modelInvocable: true, userInvocable: true, source: 'bundled' },
+    })
+    const project = item({
+      key: 'skill:project', name: 'Project', status: 'enabled', source: 'project-dsh',
+      skill: { modelInvocable: true, userInvocable: true, source: 'project-dsh' },
+    })
+    const inherited = item({
+      key: 'mcp:inherited', name: 'Inherited', source: 'profile-dsh', sourceLabel: 'DSH · Bundle', status: 'failed',
+    })
+    const shared = item({
+      key: 'skill:shared', name: 'Shared', status: 'enabled', source: 'user-agents', sourceLabel: 'AGENTS · User',
+      skill: {
+        modelInvocable: true, userInvocable: true, source: 'user-agents',
+        path: '/Users/soso/.agents/skills/shared/SKILL.md',
+      },
+    })
+    const sharedByPath = item({
+      key: 'skill:alias', name: 'Alias', source: 'custom',
+      skill: {
+        modelInvocable: true, userInvocable: true, source: 'custom',
+        path: '/home/dev/.agents/skill/alias/SKILL.md',
+      },
+    })
+    const projectAgents = item({
+      key: 'skill:local-agents', name: 'Local', source: 'project-agents',
+      skill: {
+        modelInvocable: true, userInvocable: true, source: 'project-agents',
+        path: '/Users/soso/repo/.agents/skills/local/SKILL.md',
+      },
+    })
+    expect(capabilityReach(skill)).toBe('agent')
+    expect(capabilityReach(project)).toBe('agent')
+    expect(capabilityReach(bundled)).toBe('agent')
+    expect(capabilityReach(projectAgents)).toBe('agent')
+    expect(capabilityReach(item({
+      key: 'skill:runtime', name: 'Runtime', source: 'runtime',
+      skill: { modelInvocable: true, userInvocable: false, source: 'runtime' },
+    }))).toBe('agent')
+    expect(capabilityReach(shared)).toBe('global')
+    expect(capabilityReach(sharedByPath)).toBe('global')
+    expect(capabilityReach(inherited)).toBe('global')
+    expect(capabilityReach(item({ key: 'mcp:managed', name: 'Managed', source: 'dsh-config' }))).toBe('global')
+    expect(capabilityReach(item({ key: 'mcp:extra', name: 'Extra', source: 'plugin-x' }))).toBe('agent')
+
+    const stats = statsFor(
+      [...items, bundled, project, inherited, shared],
+      { scope: 'dsh', agent: 'all', bridge: 'missing' },
+    )
+    expect(stats[0]?.value).toBe(2)
+    expect(stats[0]?.sub).toBe('另有 1 个全局服务')
+    expect(stats[2]?.value).toBe(4)
+    expect(stats[2]?.sub).toBe('3 个已启用 · 另有 1 个全局 · 4 个进入模型目录')
+    expect(stats[3]?.value).toBe(2)
+  })
+
+  it('explains which DSH skills stay out of the model catalog', () => {
+    expect(skillCatalogNote(skill)).toEqual({ listed: true })
+    expect(skillCatalogNote(dshOnly)).toBeUndefined()
+    expect(skillCatalogNote(item({
+      key: 'skill:off', name: 'Off', status: 'disabled',
+      skill: { modelInvocable: false, userInvocable: false, source: 'user-dsh' },
+    }))).toMatchObject({ listed: false, label: '已停用' })
+    expect(skillCatalogNote(item({
+      key: 'skill:slash', name: 'Slash', status: 'enabled',
+      skill: { modelInvocable: false, userInvocable: true, source: 'user-dsh' },
+    }))).toMatchObject({ listed: false, label: '模型不可调用' })
+    expect(skillCatalogNote(item({
+      key: 'skill:gone', name: 'Gone', status: 'disabled', statusDetail: '停用记录已失效，可重新启用清理',
+      skill: { modelInvocable: false, userInvocable: false, source: 'user-dsh' },
+    }))).toMatchObject({ listed: false, label: '来源已失效' })
+    expect(skillCatalogNote(item({
+      key: 'skill:still', name: 'Still', status: 'disabled',
+      skill: { modelInvocable: false, userInvocable: false, source: 'user-dsh', unenforced: true },
+    }))).toMatchObject({ listed: true, label: '停用未挡住' })
+    expect(skillCatalogNote(item({
+      key: 'skill:stale-on', name: 'StaleOn', status: 'enabled', statusDetail: '停用记录已失效，可重新启用清理',
+      skill: { modelInvocable: true, userInvocable: true, source: 'user-dsh' },
+    }))).toMatchObject({ listed: true, label: '停用未生效' })
+    expect(skillCatalogNote(item({
+      key: 'skill:foreign', name: 'Foreign', status: 'configured', owner: 'cursor', installedScopes: ['cursor'],
+      skill: { modelInvocable: true, userInvocable: true, source: 'external' },
+    }))).toBeUndefined()
+  })
+
   it('handles an empty list', () => {
     const stats = statsFor([], { scope: 'dsh', agent: 'all', bridge: 'missing' })
     expect(stats[1]?.value).toBe(0)
@@ -358,6 +447,20 @@ describe('runtime boundary validators', () => {
     expect(() => parseSkillInstallInput({ name: 'ok', source: { kind: 'file', value: ' ' } })).toThrow(/required/)
   })
 
+  it('validates uploaded skill archives', () => {
+    expect(parseSkillArchiveInput({
+      name: 'my-skill', fileName: 'my-skill.zip', data: 'UEsDBA==',
+    })).toEqual({ name: 'my-skill', fileName: 'my-skill.zip', data: 'UEsDBA==' })
+    expect(parseSkillArchiveInput({ name: '  ', fileName: 'x.zip', data: 'UEsDBA==' }))
+      .toEqual({ fileName: 'x.zip', data: 'UEsDBA==' })
+    expect(parseSkillArchiveInput({ fileName: 'x.zip', data: 'UEsDBA==' })).toEqual({ fileName: 'x.zip', data: 'UEsDBA==' })
+    expect(() => parseSkillArchiveInput({ name: 'my.skill', fileName: 'x.zip', data: 'UEsDBA==' })).toThrow(/kebab/)
+    expect(() => parseSkillArchiveInput({ name: 'ok', fileName: '../x.zip', data: 'UEsDBA==' })).toThrow(/path separators/)
+    expect(() => parseSkillArchiveInput({ name: 'ok', fileName: 'x.rar', data: 'UEsDBA==' })).toThrow(/archive/)
+    expect(() => parseSkillArchiveInput({ name: 'ok', fileName: 'x.zip', data: 'not base64!' })).toThrow(/base64/)
+    expect(() => parseSkillArchiveInput({ name: 'ok', fileName: 'x.zip', data: '' })).toThrow(/required/)
+  })
+
   it('normalizes indices and keys and refuses other targets', () => {
     expect(parseIndices([2, 0, 2, 1])).toEqual([0, 1, 2])
     expect(() => parseIndices([1.5])).toThrow(/integers/)
@@ -377,7 +480,7 @@ describe('performance', () => {
     const items = Array.from({ length: 100 }, (_, index) => item({
       key: `mcp:server-${index}`,
       name: `server-${index}`,
-      status: index % 2 === 0 ? 'connected' : 'error',
+      status: index % 2 === 0 ? 'connected' : 'failed',
       installedScopes: index % 3 === 0 ? ['dsh', 'cursor'] : ['dsh'],
     }))
     const filter = { ...DEFAULT_FILTER, type: 'mcp' as const, query: 'server', sort: 'name' as const }

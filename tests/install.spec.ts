@@ -49,10 +49,11 @@ function harness(): Harness {
   const skills = {
     names: async () => new Set(state.skillNames),
     install: async (input: SkillInstallInput) => {
-      state.skillNames.add(input.name)
+      const name = input.name ?? ''
+      state.skillNames.add(name)
       state.skills.push(input)
-      const undoToken = state.undo.register(async () => { state.skillNames.delete(input.name) })
-      return { items: [{ key: `skill:${input.name}`, name: input.name, ok: true }], undoToken }
+      const undoToken = state.undo.register(async () => { state.skillNames.delete(name) })
+      return { items: [{ key: `skill:${name}`, name, ok: true }], undoToken }
     },
   }
   const scanner = { scan: async () => state.scan }

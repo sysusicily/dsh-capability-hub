@@ -3,7 +3,7 @@
  * types are compile-time only; these functions are the runtime guard the Host
  * applies before touching configuration or the filesystem.
  */
-import type { AgentId, McpDraftInput, SkillInstallInput } from './types.js';
+import type { AgentId, McpDraftInput, SkillArchiveInstallInput, SkillInstallInput } from './types.js';
 /** Failure of one boundary validation. */
 export declare class InputError extends Error {
     constructor(message: string);
@@ -58,6 +58,12 @@ export declare function parseMcpDraftInput(value: unknown): McpDraftInput;
  * @returns a normalized request.
  */
 export declare function parseSkillInstallInput(value: unknown): SkillInstallInput;
+/**
+ * Validate an uploaded skill archive.
+ * @param value - candidate from the Client.
+ * @returns a normalized request; `data` is still base64.
+ */
+export declare function parseSkillArchiveInput(value: unknown): SkillArchiveInstallInput;
 /**
  * Validate an array of install indices.
  * @param value - candidate.

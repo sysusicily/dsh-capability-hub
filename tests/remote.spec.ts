@@ -15,9 +15,8 @@ function snapshot(revision: string): HubSnapshot {
     items: [],
     activity: [],
     warnings: [],
-    stats: [],
-    bridgeMissing: 0,
-    pendingRefresh: false,
+    bridgeMissingCount: 0,
+    credentialsAvailable: false,
   }
 }
 

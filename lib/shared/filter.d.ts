@@ -13,6 +13,26 @@ export interface ViewFilter {
     query: string;
     sort: 'default' | 'name' | 'status';
 }
+/**
+ * Whether a DSH skill is advertised in the harness `<available_skills>` catalog,
+ * and the short reason when it is not — or when a disable failed to hide it.
+ */
+export interface SkillCatalogNote {
+    /** True when the model catalog includes this skill. */
+    listed: boolean;
+    /** Badge shown for an omission or for a disable that did not take effect. */
+    label?: string;
+    /** One sentence beside the badge. */
+    detail?: string;
+}
+/**
+ * Classify one DSH skill the way `dsh-tool-skill` builds `<available_skills>`:
+ * enabled and model-invocable. A preset that still publishes a masked skill
+ * stays listed. Skills that are not installed in DSH are not catalog entries.
+ * @param item - capability.
+ * @returns the catalog note, or undefined for MCP and third-party-only skills.
+ */
+export declare function skillCatalogNote(item: CapabilityItem): SkillCatalogNote | undefined;
 /** One statistics card. */
 export interface StatCard {
     label: string;
@@ -20,6 +40,32 @@ export interface StatCard {
     sub: string;
     tone: '' | 'good' | 'warn';
 }
+/**
+ * Where a DSH capability takes effect.
+ * `agent` is this agent's own skill directory plus built-in skills, and the
+ * MCP rows it wrote. `global` is the shared `~/.agents/skills` library (and
+ * inherited MCP config); the page keeps that behind a disclosure.
+ */
+export type CapabilityReach = 'agent' | 'global';
+/**
+ * Classify one capability.
+ * A skill is global when the registry marks it `user-agents` or its path is
+ * under `~/.agents/skills`. Built-in skills and skills from the agent's own
+ * roots (`~/.dsh/skills`, project `.dsh/skills`, project `.agents/skills`)
+ * stay with the agent.
+ * @param item - capability.
+ * @returns which band the DSH page should put it in.
+ */
+export declare function capabilityReach(item: CapabilityItem): CapabilityReach;
+/**
+ * Split a filtered list into the agent band and the global band, preserving order.
+ * @param items - already filtered and sorted.
+ * @returns the two bands.
+ */
+export declare function partitionReach(items: CapabilityItem[]): {
+    agent: CapabilityItem[];
+    global: CapabilityItem[];
+};
 /** Default filter state used by the page. */
 export declare const DEFAULT_FILTER: ViewFilter;
 /**

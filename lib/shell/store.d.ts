@@ -4,7 +4,7 @@
  * pending key, an optimistic status and, where the Host offers one, a 5-second
  * undo toast.
  */
-import type { AgentId, BulkImportResult, CapabilityItem, CapabilityKind, CatalogItem, HubSnapshot, InstallItemResult, InstallResult, ParsedMcpPreview, SkillInstallInput } from '../shared/types.js';
+import type { AgentId, BulkImportResult, CapabilityItem, CapabilityKind, CatalogItem, HubSnapshot, InstallItemResult, InstallResult, ParsedMcpPreview, SkillArchiveInstallInput, SkillInstallInput } from '../shared/types.js';
 import { type ViewFilter } from '../shared/filter.js';
 import { STATUS_LABEL } from '../shared/status.js';
 import type { HubApi } from './api.js';
@@ -47,6 +47,8 @@ export interface HubState {
     /** Immediate search-box value; `filter.query` follows after the debounce. */
     queryDraft: string;
     listView: ListView;
+    /** Whether the DSH page's global band is open. Search reveals it without flipping this. */
+    globalOpen: boolean;
     selectedKey: string | null;
     drawerOpen: boolean;
     drawerTab: DrawerTab;
@@ -98,6 +100,8 @@ export declare class HubStore {
     focusSearch(): void;
     clearFilters(): void;
     setListView(view: ListView): void;
+    /** Open or close the global capability band on the DSH page. */
+    setGlobalOpen(open: boolean): void;
     openItem(key: string): void;
     closeDrawer(): void;
     setDrawerTab(tab: DrawerTab): void;
@@ -134,6 +138,7 @@ export declare class HubStore {
     parseMcpConfig(text: string): Promise<ParsedMcpPreview>;
     installParsed(token: string, indices: number[]): Promise<void>;
     installSkill(input: SkillInstallInput): Promise<void>;
+    installSkillArchive(input: SkillArchiveInstallInput): Promise<void>;
     /** Read the editable draft of one inserted MCP row. */
     mcpDraft(name: string): Promise<import("../shared/types.js").McpEditDraft>;
     updateMcp(name: string, input: unknown): Promise<void>;

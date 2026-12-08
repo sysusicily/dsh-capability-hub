@@ -13,8 +13,23 @@ export type AgentId =
   | 'workbuddy'
   | 'codex'
   | 'opencode'
-  | 'vscode'
-  | 'windsurf'
+  | 'antigravity'
+  | 'gemini'
+  | 'openclaw'
+  | 'copilot'
+  | 'kiro'
+  | 'droid'
+  | 'cline'
+  | 'crush'
+  | 'amp'
+  | 'junie'
+  | 'grok'
+  | 'vibe'
+  | 'kilo'
+  | 'qwen'
+  | 'kimi'
+  | 'trae'
+  | 'qoder'
 
 /** The two capability families this page manages. */
 export type CapabilityKind = 'mcp' | 'skill'
@@ -84,6 +99,11 @@ export interface SkillView {
   /** `project-dsh` / `user-dsh` / `bundled` / ... */
   source: string
   bodyExcerpt?: string
+  /**
+   * The disabled mask lost to a nearer agent-preset layer, so the model
+   * catalog still publishes this skill.
+   */
+  unenforced?: boolean
 }
 
 /** One MCP server or Skill, merged across every agent that installs it. */
@@ -245,11 +265,28 @@ export type SkillSourceInput =
   | { kind: 'file'; value: string }
   | { kind: 'git'; value: string }
 
-/** Install one skill from a directory, a `.md` file, or a Git URL. */
+/**
+ * Install one skill from a directory, a `.md` file, or a Git URL. Without
+ * `name` the Host installs under the `SKILL.md` frontmatter name; with it the
+ * two must agree.
+ */
 export interface SkillInstallInput {
-  name: string
+  name?: string
   source: SkillSourceInput
   description?: string
+}
+
+/**
+ * Install one skill from an uploaded archive. `data` is standard base64; the
+ * Host decodes it in memory and never writes the original upload to disk.
+ */
+export interface SkillArchiveInstallInput {
+  /** Optional; defaults to the `SKILL.md` frontmatter name. */
+  name?: string
+  /** Original file name, used to read the extension and for diagnostics. */
+  fileName: string
+  /** Base64 of the compressed archive. */
+  data: string
 }
 
 /** The definition drawer's content. */

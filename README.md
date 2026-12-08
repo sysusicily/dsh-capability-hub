@@ -4,8 +4,8 @@ DeepSeek Harness（DSH）的 MCP 与 Skill 统一管理页。包名 `@sysusicily
 
 - **能力总览**：DSH 的 MCP 服务器与 Skill、工具数量、连接状态与更新时间。
 - **管理 DSH**：启停、重启、卸载、批量安装；卸载与批量安装支持 5 秒撤销。
-- **只读发现**：Claude Code、Cursor、CodeBuddy、WorkBuddy、Codex、OpenCode、VS Code、Windsurf 的 MCP 配置与 Skill 目录；导入只在 DSH 侧创建副本。
-- **安装来源**：粘贴 MCP JSON/JSONC/TOML、本机发现、Skill 目录/单文件/Git、随包 `catalog/catalog.json` 内置索引。
+- **只读发现**：Claude Code、Cursor、CodeBuddy、WorkBuddy、Codex、OpenCode、Antigravity、Gemini CLI、OpenClaw、GitHub Copilot CLI、Kiro、Factory Droid、Cline CLI、Crush、Amp、Junie、Grok Build、Mistral Vibe、Kilo Code、Qwen Code、Kimi Code、Trae、Qoder 的 MCP 配置与 Skill 目录；导入只在 DSH 侧创建副本。
+- **安装来源**：粘贴 MCP JSON/JSONC/TOML、本机发现、Skill 目录/单文件/Git、上传 zip/tar.gz/tgz/tar 压缩包、随包 `catalog/catalog.json` 内置索引。
 - **写入边界**：只写 DSH profile 的 `insert` 补丁行与 `$DSH_HOME/skills`；停用 Skill 只记 `$DSH_HOME/capability-hub/disabled.json`，不移动原文件。
 - **凭据**：`env`、`headers`、URL 查询参数在 Host 侧递归掩码，页面、快照与导出只见 `••••••••`；需要保留的值转成 `${credential:REF}`。
 
