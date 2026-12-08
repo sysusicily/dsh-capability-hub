@@ -9,8 +9,8 @@ import {
 import type { CatalogItem, ParsedMcpPreview, SkillSourceInput } from '../../shared/types.js'
 import { Icon } from '../icons.js'
 import { useFocusTrap, usePresence } from '../hooks.js'
-import type { HubState, HubStore, ModalState } from '../store.js'
-import { errorText } from '../store.js'
+import type { HubState, HubStore, InstallTab, ModalState } from '../store.js'
+import { errorText, INSTALL_TABS } from '../store.js'
 import { colorFor, DSH_ONLY_HINT, inDsh, initialOf } from '../view.js'
 
 /** Copy hint per install tab. */
@@ -19,6 +19,13 @@ const HINTS: Record<HubState['installTab'], string> = {
   discover: '只复制配置结构，凭据使用占位符',
   skill: '安装到 $DSH_HOME/skills/<name>',
   catalog: '内置索引随包发布，不访问网络',
+}
+
+const TAB_LABELS: Record<InstallTab, string> = {
+  paste: '粘贴配置',
+  skill: '目录 / Git 来源',
+  discover: '本机发现',
+  catalog: '内置索引',
 }
 
 /** The fixed target picker. */
@@ -43,6 +50,7 @@ function TargetPicker(): ReactNode {
 
 /** Install dialog with all four sources. State stays inside the dialog. */
 function InstallDialog({ state, store }: { state: HubState; store: HubStore }): ReactNode {
+  const kind = state.installKind
   const tab = state.installTab
   const only = state.modal?.kind === 'install' ? state.modal.only : undefined
   const [busy, setBusy] = useState(false)
@@ -97,11 +105,17 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
 
   const discovered = useMemo(() => {
     const items = (state.snapshot?.items ?? []).filter(item => (
-      !inDsh(item) && (only === undefined || item.key === only)
+      !inDsh(item) && item.kind === kind && (only === undefined || item.key === only)
     ))
     const agents = new Map((state.snapshot?.agents ?? []).map(agent => [agent.id, agent]))
     return { items, agents }
-  }, [state.snapshot, only])
+  }, [state.snapshot, only, kind])
+
+  const catalogItems = useMemo(
+    () => catalog?.filter(entry => entry.kind === kind) ?? null,
+    [catalog, kind],
+  )
+  const kindLabel = kind === 'mcp' ? 'MCP' : 'Skill'
 
   useEffect(() => {
     if (tab !== 'catalog' || catalog !== null) return
@@ -158,7 +172,7 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
     if (tab === 'paste') submitPaste()
     else if (tab === 'discover') {
       if (discovered.items.length === 0) {
-        store.toast('没有可引入的能力', 'error')
+        store.toast(`没有可引入的 ${kindLabel}`, 'error')
         return
       }
       setBusy(true)
@@ -178,8 +192,30 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
       <div className="ch-modal-head">
         <h2>安装能力</h2>
         <p>只写入 DeepSeek Harness；其它 Agent 仅只读展示。</p>
+        <div className="ch-seg" role="group" aria-label="安装类型" style={{ marginTop: 12 }}>
+          <button
+            type="button"
+            aria-pressed={kind === 'skill'}
+            className={kind === 'skill' ? 'active' : ''}
+            disabled={only !== undefined && kind !== 'skill'}
+            onClick={() => store.setInstallKind('skill')}
+          >
+            <Icon name="spark" />
+            Skill
+          </button>
+          <button
+            type="button"
+            aria-pressed={kind === 'mcp'}
+            className={kind === 'mcp' ? 'active' : ''}
+            disabled={only !== undefined && kind !== 'mcp'}
+            onClick={() => store.setInstallKind('mcp')}
+          >
+            <Icon name="terminal" />
+            MCP
+          </button>
+        </div>
         <div className="ch-tabs" role="tablist">
-          {([['paste', '粘贴配置'], ['discover', '本机发现'], ['skill', 'Skill 来源'], ['catalog', '内置索引']] as const).map(([value, label]) => (
+          {INSTALL_TABS[kind].map(value => (
             <button
               key={value}
               type="button"
@@ -188,7 +224,7 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
               className={tab === value ? 'active' : ''}
               onClick={() => store.setInstallTab(value)}
             >
-              {label}
+              {TAB_LABELS[value]}
             </button>
           ))}
         </div>
@@ -260,16 +296,18 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
         {tab === 'discover' ? (
           <>
             <div className="ch-format-note">
-              {only === undefined
-                ? '扫描本机各 Agent 的 MCP 配置与 Skill 目录，列出 DSH 尚未安装的能力。重复项已折叠。'
-                : '仅搬运所选能力。'}
-              凭据使用占位符，不复制明文。
+              {only !== undefined
+                ? '仅搬运所选能力。'
+                : kind === 'mcp'
+                  ? '扫描本机各 Agent 的 MCP 配置，列出 DSH 尚未安装的服务器。重复项已折叠。'
+                  : '扫描本机各 Agent 的 Skill 目录，列出 DSH 尚未安装的技能。重复项已折叠。'}
+              {kind === 'mcp' ? '凭据使用占位符，不复制明文。' : ''}
             </div>
             {discovered.items.length === 0 ? (
               <div className="ch-empty" style={{ padding: 30 }}>
                 <div className="ch-em-ico"><Icon name="search" /></div>
-                <h3>没有可引入的能力</h3>
-                <p>其它 Agent 中的能力都已经装到 DSH 了。</p>
+                <h3>没有可引入的 {kindLabel}</h3>
+                <p>其它 Agent 中的 {kindLabel} 都已经装到 DSH 了。</p>
               </div>
             ) : discovered.items.map((item) => {
               const agent = discovered.agents.get(item.owner)
@@ -341,18 +379,18 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
           <>
             <div className="ch-format-note">内置索引随包发布，安装走本机安装管线，不访问网络、不执行索引中的脚本。</div>
             {catalogError !== null ? <div className="ch-errorbar"><Icon name="alert" />{catalogError}</div> : null}
-            {catalog === null ? (
+            {catalogItems === null ? (
               <div className="ch-loading" style={{ padding: '30px 0' }}>
                 <div className="ch-spinner" />
                 正在读取内置索引…
               </div>
-            ) : catalog.length === 0 ? (
+            ) : catalogItems.length === 0 ? (
               <div className="ch-empty" style={{ padding: 30 }}>
                 <div className="ch-em-ico"><Icon name="folder" /></div>
-                <h3>索引为空</h3>
-                <p>随包发布的 catalog.json 中没有条目。</p>
+                <h3>索引中没有 {kindLabel}</h3>
+                <p>随包发布的 catalog.json 中没有 {kindLabel} 条目。</p>
               </div>
-            ) : catalog.map(entry => (
+            ) : catalogItems.map(entry => (
               <div className="ch-cand" key={`${entry.kind}:${entry.name}`}>
                 <div
                   className={entry.kind === 'skill' ? 'ch-avatar ch-skill' : 'ch-avatar'}
@@ -392,7 +430,9 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
         ) : null}
       </div>
       <div className="ch-modal-foot">
-        <span className="ch-hint">{HINTS[tab]}</span>
+        <span className="ch-hint">
+          {tab === 'discover' && kind === 'skill' ? '复制到 $DSH_HOME/skills，不改动原目录' : HINTS[tab]}
+        </span>
         <button type="button" className="ch-btn" onClick={() => store.closeModal()}>取消</button>
         <button
           type="button"

@@ -4,7 +4,7 @@
  * pending key, an optimistic status and, where the Host offers one, a 5-second
  * undo toast.
  */
-import type { AgentId, BulkImportResult, CapabilityItem, CatalogItem, HubSnapshot, InstallItemResult, InstallResult, ParsedMcpPreview, SkillInstallInput } from '../shared/types.js';
+import type { AgentId, BulkImportResult, CapabilityItem, CapabilityKind, CatalogItem, HubSnapshot, InstallItemResult, InstallResult, ParsedMcpPreview, SkillInstallInput } from '../shared/types.js';
 import { type ViewFilter } from '../shared/filter.js';
 import { STATUS_LABEL } from '../shared/status.js';
 import type { HubApi } from './api.js';
@@ -14,6 +14,8 @@ export type ListView = 'list' | 'grid';
 export type DrawerTab = 'overview' | 'config' | 'scope' | 'tools';
 /** Install dialog tabs. */
 export type InstallTab = 'paste' | 'discover' | 'skill' | 'catalog';
+/** Source tabs offered for each capability kind, first one is the default. */
+export declare const INSTALL_TABS: Record<CapabilityKind, readonly InstallTab[]>;
 /** Toast lifetime, matching the Host undo window. */
 export declare const TOAST_MS = 5000;
 /** One visible toast. */
@@ -49,6 +51,7 @@ export interface HubState {
     drawerOpen: boolean;
     drawerTab: DrawerTab;
     modal: ModalState;
+    installKind: CapabilityKind;
     installTab: InstallTab;
     pending: ReadonlySet<string>;
     toasts: Toast[];
@@ -98,9 +101,12 @@ export declare class HubStore {
     openItem(key: string): void;
     closeDrawer(): void;
     setDrawerTab(tab: DrawerTab): void;
+    /** Opens on the page's current MCP/Skill tab, or on the kind of `only`. */
     openInstall(only?: string): void;
     openInstallTab(tab: InstallTab, only?: string): void;
+    setInstallKind(kind: CapabilityKind): void;
     setInstallTab(tab: InstallTab): void;
+    private installKindFor;
     openUninstall(key: string): void;
     openActivity(): void;
     openIntegration(): void;

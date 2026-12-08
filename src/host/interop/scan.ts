@@ -45,12 +45,14 @@ export class ScanCache {
    * Read one file through the cache.
    * @param file - path to read.
    * @param projectCwd - workspace used for Claude Code project selection.
+   * @param expectServers - whether a missing server container is a warning.
    * @returns servers and warnings.
    */
-  async read(file: string, projectCwd: string): Promise<CachedFile> {
+  async read(file: string, projectCwd: string, expectServers = true): Promise<CachedFile> {
+    const key = `${expectServers ? 'strict' : 'quiet'}\u0000${file}`
     const mtime = await mtimeOf(file)
     if (mtime === undefined) return { mtime: -1, servers: [], warnings: [] }
-    const cached = this.files.get(file)
+    const cached = this.files.get(key)
     if (cached !== undefined && cached.mtime === mtime) return cached
     let text: string | undefined
     try {
@@ -61,15 +63,15 @@ export class ScanCache {
         servers: [],
         warnings: [`${file}：${error instanceof Error ? error.message : String(error)}`],
       }
-      this.files.set(file, entry)
+      this.files.set(key, entry)
       return entry
     }
     if (text === undefined) return { mtime, servers: [], warnings: [] }
     try {
       const format = sniffFormat(file, text)
-      const parsed = parseConfigText(text, format, projectCwd)
+      const parsed = parseConfigText(text, format, projectCwd, { reportMissingContainer: expectServers })
       const entry: CachedFile = { mtime, servers: parsed.servers, warnings: parsed.warnings }
-      this.files.set(file, entry)
+      this.files.set(key, entry)
       return entry
     } catch (error) {
       const entry: CachedFile = {
@@ -77,14 +79,16 @@ export class ScanCache {
         servers: [],
         warnings: [`${file}：${error instanceof Error ? error.message : String(error)}`],
       }
-      this.files.set(file, entry)
+      this.files.set(key, entry)
       return entry
     }
   }
 
   /** Drop cache entries for a path, used after an import touches DSH only. */
   invalidate(file: string): void {
-    this.files.delete(file)
+    for (const key of this.files.keys()) {
+      if (key.endsWith(`\u0000${file}`)) this.files.delete(key)
+    }
   }
 }
 
@@ -106,12 +110,12 @@ export class ExternalScanner {
 
     for (const definition of EXTERNAL_AGENTS) {
       let agentAvailable = false
-      for (const file of definition.mcpFiles(this.context)) {
-        if (!(await exists(file))) continue
+      for (const source of definition.mcpFiles(this.context)) {
+        if (!(await exists(source.path))) continue
         agentAvailable = true
-        const result = await this.cache.read(file, this.context.cwd)
+        const result = await this.cache.read(source.path, this.context.cwd, source.expectServers)
         warnings.push(...result.warnings)
-        for (const server of result.servers) mcp.push({ agent: definition.id, file, server })
+        for (const server of result.servers) mcp.push({ agent: definition.id, file: source.path, server })
       }
       const roots = definition.skillRoots(this.context)
       if (roots.length > 0) {
@@ -135,8 +139,8 @@ export class ExternalScanner {
   async findServer(agent: AgentId, name: string): Promise<NormalizedServer | undefined> {
     const definition = EXTERNAL_AGENTS.find(entry => entry.id === agent)
     if (definition === undefined) return undefined
-    for (const file of definition.mcpFiles(this.context)) {
-      const result = await this.cache.read(file, this.context.cwd)
+    for (const source of definition.mcpFiles(this.context)) {
+      const result = await this.cache.read(source.path, this.context.cwd, source.expectServers)
       const found = result.servers.find(server => server.name === name)
       if (found !== undefined) return found
     }

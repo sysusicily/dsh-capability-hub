@@ -35,6 +35,20 @@ const STDIO_TYPES = new Set(['stdio', 'local', 'command'])
 
 const CONTAINER_KEYS = ['mcpServers', 'servers', 'mcp_servers', 'mcp', 'connectors'] as const
 
+/** Warning text for a document that holds no recognizable server container. */
+export const MISSING_CONTAINER_WARNING = '没有识别到 mcpServers / servers / mcp / mcp_servers 容器'
+
+/** How strict the caller wants the container check to be. */
+export interface ExtractOptions {
+  /**
+   * Report a document without any server container. Files that exist to hold
+   * MCP servers pass `true`; general settings and state files pass `false`,
+   * because finding no container in them is normal rather than a problem.
+   * @default true
+   */
+  reportMissingContainer?: boolean
+}
+
 /**
  * Parse JSON or JSONC text, tolerating comments and trailing commas.
  * @param text - file contents.
@@ -193,9 +207,10 @@ function collectContainer(box: unknown, warnings: string[], prefix = ''): Normal
  * Extract every server from a parsed document.
  * @param document - parsed JSON/JSONC/TOML value.
  * @param projectCwd - current workspace, used for Claude Code's `projects` map.
+ * @param options - whether a missing container deserves a warning.
  * @returns normalized servers plus non-fatal warnings.
  */
-export function extractServers(document: unknown, projectCwd?: string): ParsedConfig {
+export function extractServers(document: unknown, projectCwd?: string, options: ExtractOptions = {}): ParsedConfig {
   const warnings: string[] = []
   if (!isRecord(document)) {
     if (Array.isArray(document)) return { servers: collectContainer(document, warnings), warnings }
@@ -232,8 +247,8 @@ export function extractServers(document: unknown, projectCwd?: string): ParsedCo
       const outcome = normalizeServer(name, document)
       if ('server' in outcome) servers.push(outcome.server)
       else warnings.push(outcome.warning)
-    } else {
-      warnings.push('没有识别到 mcpServers / servers / mcp / mcp_servers 容器')
+    } else if (options.reportMissingContainer !== false) {
+      warnings.push(MISSING_CONTAINER_WARNING)
     }
   }
 
@@ -268,12 +283,13 @@ function pickProject(projects: Record<string, unknown>, cwd: string | undefined)
  * @param text - file contents.
  * @param format - declared or sniffed format.
  * @param projectCwd - workspace used for Claude Code project selection.
+ * @param options - whether a missing container deserves a warning.
  * @returns normalized servers plus warnings.
  */
-export function parseConfigText(text: string, format: ConfigFormat, projectCwd?: string): ParsedConfig {
+export function parseConfigText(text: string, format: ConfigFormat, projectCwd?: string, options: ExtractOptions = {}): ParsedConfig {
   if (text.trim().length === 0) return { servers: [], warnings: [] }
   const document = format === 'toml' ? parseTomlDocument(text) : parseJsonDocument(text)
-  return extractServers(document, projectCwd)
+  return extractServers(document, projectCwd, options)
 }
 
 /**

@@ -11,6 +11,16 @@ export interface AgentContext {
         skills?: string[];
     }>>;
 }
+/** One file the scanner reads for MCP servers. */
+export interface McpSource {
+    path: string;
+    /**
+     * Whether the file exists to hold MCP servers. General settings and state
+     * files are `false`: finding no server container there only means nothing is
+     * configured, so the scanner must not report it as a problem.
+     */
+    expectServers: boolean;
+}
 /** One agent's file table. */
 export interface AgentDefinition {
     id: AgentId;
@@ -20,7 +30,7 @@ export interface AgentDefinition {
     /** Path text shown in the UI, relative to home where possible. */
     sub: string;
     /** Files that may hold MCP servers, in precedence order. */
-    mcpFiles: (ctx: AgentContext) => string[];
+    mcpFiles: (ctx: AgentContext) => McpSource[];
     /** Directories scanned for skills. */
     skillRoots: (ctx: AgentContext) => string[];
     /** The config path the UI names as this agent's root. */

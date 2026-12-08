@@ -16,7 +16,7 @@ export interface ViewFilter {
   scope: ScopeView
   agent: AgentId | 'all'
   bridge: BridgeMode
-  type: CapabilityKind | 'all'
+  type: CapabilityKind
   status: CapabilityStatus | 'all'
   query: string
   sort: 'default' | 'name' | 'status'
@@ -35,7 +35,7 @@ export const DEFAULT_FILTER: ViewFilter = {
   scope: 'dsh',
   agent: 'all',
   bridge: 'missing',
-  type: 'all',
+  type: 'skill',
   status: 'all',
   query: '',
   sort: 'default',
@@ -100,7 +100,7 @@ export function visibleItems(items: CapabilityItem[], filter: ViewFilter): Capab
   const query = filter.query.trim().toLowerCase()
   const found = items.filter((item) => {
     if (!inScope(item, filter)) return false
-    if (filter.type !== 'all' && item.kind !== filter.type) return false
+    if (item.kind !== filter.type) return false
     if (filter.status !== 'all' && item.status !== filter.status) return false
     if (query.length > 0 && !haystack(item).includes(query)) return false
     return true
@@ -114,24 +114,15 @@ export function visibleItems(items: CapabilityItem[], filter: ViewFilter): Capab
 }
 
 /**
- * The status options offered for a type filter.
- * @param type - current type filter.
+ * The status options offered for the selected type tab.
+ * @param type - current type tab; there is no combined "all" tab.
  * @returns status values and their labels, starting with "all".
  */
-export function statusOptions(type: CapabilityKind | 'all'): Array<{ value: CapabilityStatus | 'all'; label: string }> {
+export function statusOptions(type: CapabilityKind): Array<{ value: CapabilityStatus | 'all'; label: string }> {
   if (type === 'skill') {
     return [
       { value: 'all', label: '全部状态' },
       { value: 'enabled', label: '已启用' },
-      { value: 'disabled', label: '已停用' },
-    ]
-  }
-  if (type === 'mcp') {
-    return [
-      { value: 'all', label: '全部状态' },
-      { value: 'connected', label: '已连接' },
-      { value: 'waiting-auth', label: '待授权' },
-      { value: 'failed', label: '连接失败' },
       { value: 'disabled', label: '已停用' },
     ]
   }
@@ -141,7 +132,6 @@ export function statusOptions(type: CapabilityKind | 'all'): Array<{ value: Capa
     { value: 'waiting-auth', label: '待授权' },
     { value: 'failed', label: '连接失败' },
     { value: 'disabled', label: '已停用' },
-    { value: 'enabled', label: '已启用' },
   ]
 }
 

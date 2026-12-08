@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CapabilityCard } from '../src/shell/components/CapabilityCard.js'
 import { Drawer } from '../src/shell/components/Drawer.js'
 import { DialogHost, Toasts } from '../src/shell/components/Dialogs.js'
+import { Toolbar } from '../src/shell/components/Toolbar.js'
 import type { HubState, HubStore } from '../src/shell/store.js'
 import { DEFAULT_FILTER } from '../src/shared/filter.js'
 import { READ_ONLY_HINT, DSH_ONLY_HINT } from '../src/shell/view.js'
@@ -67,6 +68,7 @@ function state(patch: Partial<HubState> = {}): HubState {
     drawerOpen: false,
     drawerTab: 'overview',
     modal: null,
+    installKind: 'mcp',
     installTab: 'paste',
     pending: new Set(),
     toasts: [],
@@ -88,6 +90,12 @@ function store(): HubStore {
     closeModal: vi.fn(),
     confirmRemove: vi.fn(async () => {}),
     setInstallTab: vi.fn(),
+    setInstallKind: vi.fn(),
+    setType: vi.fn(),
+    setStatus: vi.fn(),
+    setSort: vi.fn(),
+    setBridge: vi.fn(),
+    setListView: vi.fn(),
     toast: vi.fn(),
     parseMcpConfig: vi.fn(async () => ({ token: 't', items: [], warnings: [] })),
     listCatalog: vi.fn(async () => []),
@@ -147,6 +155,31 @@ describe('CapabilityCard', () => {
   it('shows the synced badge for DSH-installed items in the bridge view', () => {
     render(<CapabilityCard item={item()} agents={[dsh, cursor]} store={store()} bridgeMissing />)
     expect(screen.getByText('已同步到 DSH')).toBeTruthy()
+  })
+})
+
+describe('Toolbar', () => {
+  it('offers only the Skill and MCP tabs in that order, with Skill active by default', () => {
+    const actions = store()
+    render(<Toolbar state={state()} store={actions} visible={[]} />)
+    const group = screen.getByRole('group', { name: '能力类型' })
+    const labels = Array.from(group.querySelectorAll('button')).map(button => button.textContent)
+    expect(labels).toEqual(['Skill', 'MCP'])
+    expect((screen.getByRole('button', { name: 'Skill' }) as HTMLButtonElement).className).toBe('active')
+    expect((screen.getByRole('button', { name: 'MCP' }) as HTMLButtonElement).className).not.toBe('active')
+  })
+
+  it('switches tabs and keeps the status select in sync', () => {
+    const actions = store()
+    const { rerender } = render(<Toolbar state={state()} store={actions} visible={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
+    expect(actions.setType).toHaveBeenCalledWith('skill')
+
+    const skillState = state({ filter: { ...DEFAULT_FILTER, type: 'skill' } })
+    rerender(<Toolbar state={skillState} store={actions} visible={[]} />)
+    expect((screen.getByRole('button', { name: 'Skill' }) as HTMLButtonElement).className).toBe('active')
+    const options = screen.getByRole('combobox', { name: '状态筛选' }).querySelectorAll('option')
+    expect(Array.from(options).map(option => option.textContent)).toEqual(['全部状态', '已启用', '已停用'])
   })
 })
 
@@ -213,7 +246,7 @@ describe('Drawer', () => {
 })
 
 describe('Dialogs', () => {
-  it('pins the install target to DSH and keeps the four sources', () => {
+  it('pins the install target to DSH and offers MCP sources', () => {
     const actions = store()
     render(<DialogHost state={state({ modal: { kind: 'install' } })} store={actions} />)
     expect(screen.getByRole('dialog', { name: '安装能力' })).toBeTruthy()
@@ -221,11 +254,22 @@ describe('Dialogs', () => {
     expect(target.value).toBe('dsh')
     expect(target.disabled).toBe(true)
     expect(screen.getAllByText(DSH_ONLY_HINT).length).toBeGreaterThanOrEqual(1)
-    for (const label of ['粘贴配置', '本机发现', 'Skill 来源', '内置索引']) {
+    for (const label of ['粘贴配置', '本机发现', '内置索引']) {
       expect(screen.getByRole('tab', { name: label })).toBeTruthy()
     }
+    expect(screen.queryByRole('tab', { name: '目录 / Git 来源' })).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: '内置索引' }))
     expect(actions.setInstallTab).toHaveBeenCalledWith('catalog')
+    fireEvent.click(screen.getByRole('button', { name: 'Skill' }))
+    expect(actions.setInstallKind).toHaveBeenCalledWith('skill')
+  })
+
+  it('offers Skill sources when installing a Skill', () => {
+    render(<DialogHost state={state({ modal: { kind: 'install' }, installKind: 'skill', installTab: 'skill' })} store={store()} />)
+    for (const label of ['目录 / Git 来源', '本机发现', '内置索引']) {
+      expect(screen.getByRole('tab', { name: label })).toBeTruthy()
+    }
+    expect(screen.queryByRole('tab', { name: '粘贴配置' })).toBeNull()
   })
 
   it('shows an empty preview when pasted text has no servers', async () => {

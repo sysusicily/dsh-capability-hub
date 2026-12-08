@@ -42,10 +42,11 @@ export function Toolbar({ state, store, visible }: {
       <div className="ch-seg" role="group" aria-label="能力类型">
         <button
           type="button"
-          className={filter.type === 'all' ? 'active' : ''}
-          onClick={() => store.setType('all')}
+          className={filter.type === 'skill' ? 'active' : ''}
+          onClick={() => store.setType('skill')}
         >
-          全部
+          <Icon name="spark" />
+          Skill
         </button>
         <button
           type="button"
@@ -54,14 +55,6 @@ export function Toolbar({ state, store, visible }: {
         >
           <Icon name="terminal" />
           MCP
-        </button>
-        <button
-          type="button"
-          className={filter.type === 'skill' ? 'active' : ''}
-          onClick={() => store.setType('skill')}
-        >
-          <Icon name="spark" />
-          Skill
         </button>
       </div>
       {filter.scope === 'bridge' ? (

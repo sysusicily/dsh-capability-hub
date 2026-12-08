@@ -23,8 +23,17 @@ dsh web
 本机源码或打过包时也可以用路径 / `.tgz`：
 
 ```bash
-dsh plugin --profile web add /path/to/dsh-capability-hub
-dsh plugin --profile web add ./sysusicily-dsh-capability-hub-<version>.tgz   # pnpm pack 生成
+dsh plugin --profile web add '@sysusicily/dsh-capability-hub@link:/path/to/dsh-capability-hub'   # 路径
+dsh plugin --profile web add ./sysusicily-dsh-capability-hub-<version>.tgz                      # pnpm pack 生成
+```
+
+**从 deepseek-harness 仓库跑（本地开发）时一律用 `pnpm dsh`。** `dsh` 不在 PATH 上，它只是 `@deepseek-ai/dsh` 包提供的 bin；仓库里用 `pnpm dsh` 走 `apps/cli` 源码，版本跟着仓库走，不会和插件声明的 `dsh` 版本范围错位。所有命令都要在仓库根目录执行：
+
+```bash
+cd /path/to/deepseek-harness
+pnpm dsh plugin --profile web add '@sysusicily/dsh-capability-hub@link:/path/to/dsh-capability-hub'
+pnpm dsh plugin --profile web install   # 之后同步依赖
+pnpm dsh web --profile web
 ```
 
 `pnpm add` 只装进 `node_modules`，不会启用宿主插件层，必须用 `dsh plugin add`。`lib/` 随仓库提交：改完源码要 `pnpm run build` 并把 `lib/` 一起提交，否则直装拿到的是旧产物。
@@ -36,6 +45,8 @@ dsh plugin --profile web add ./sysusicily-dsh-capability-hub-<version>.tgz   # p
 ```bash
 dsh plugin --profile <profile> remove @sysusicily/dsh-capability-hub
 ```
+
+仓库内开发时同样换成 `pnpm dsh plugin --profile web remove @sysusicily/dsh-capability-hub`。
 
 应用在跑时先完全退出（profile 有写锁）；`DSH_HOME` 要与安装时一致。`remove` 不删 `$DSH_HOME/capability-hub/`（`disabled.json`、`skill-trash/`），需要一并清掉时手动删该目录。
 

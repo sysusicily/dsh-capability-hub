@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
-  extractServers, normalizeServer, parseConfigText, parseJsonDocument, parseTomlDocument,
+  MISSING_CONTAINER_WARNING, extractServers, normalizeServer, parseConfigText, parseJsonDocument, parseTomlDocument,
   sniffFormat, sniffPastedFormat,
 } from '../src/host/interop/parse-config.js'
 import {
@@ -141,7 +141,17 @@ url = "https://mcp.example.com/mcp"
     expect(parsed.servers).toHaveLength(1)
     expect(parsed.warnings).toEqual(['bad：缺少 command，已跳过'])
     expect(extractServers('text').warnings).toEqual(['配置根不是对象或数组'])
-    expect(extractServers({ unrelated: true }).warnings).toEqual(['没有识别到 mcpServers / servers / mcp / mcp_servers 容器'])
+    expect(extractServers({ unrelated: true }).warnings).toEqual([MISSING_CONTAINER_WARNING])
+  })
+
+  it('stays quiet about a missing container only when told to', () => {
+    const settings = { env: { A: '1' }, permissions: { allow: [] } }
+    expect(extractServers(settings).warnings).toEqual([MISSING_CONTAINER_WARNING])
+    expect(extractServers(settings, undefined, { reportMissingContainer: false }).warnings).toEqual([])
+    // Non-container problems are still reported: only the container check is relaxed.
+    const malformed = extractServers({ mcpServers: { bad: {} } }, undefined, { reportMissingContainer: false })
+    expect(malformed.warnings).toEqual(['bad：缺少 command，已跳过'])
+    expect(extractServers('text', undefined, { reportMissingContainer: false }).warnings).toEqual(['配置根不是对象或数组'])
   })
 
   it('handles empty and unreadable documents', () => {
@@ -263,6 +273,33 @@ args = ["--flag"]
     const scan = await new ExternalScanner(context()).scan()
     expect(scan.mcp.map(entry => entry.server.name)).toEqual(['ok'])
     expect(scan.warnings.some(warning => warning.includes('.cursor/mcp.json'))).toBe(true)
+  })
+
+  it('stays quiet about shared settings files that hold no servers', async () => {
+    await write(join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, projects: {} }))
+    await write(join(home, '.claude/settings.json'), JSON.stringify({ env: { A: '1' }, permissions: {} }))
+    await write(join(home, '.codex/config.toml'), '[model_providers]\nname = "x"\n')
+    await write(join(home, '.config/opencode/opencode.json'), JSON.stringify({ plugin: [] }))
+    const scan = await new ExternalScanner(context()).scan()
+    expect(scan.mcp).toEqual([])
+    expect(scan.warnings).toEqual([])
+    expect(scan.available.claude).toBe(true)
+    expect(scan.available.codex).toBe(true)
+  })
+
+  it('warns when a dedicated MCP file holds no container', async () => {
+    await write(join(home, '.cursor/mcp.json'), JSON.stringify({ unrelated: true }))
+    await write(join(home, '.codeium/windsurf/mcp_config.json'), JSON.stringify({ unrelated: true }))
+    const scan = await new ExternalScanner(context()).scan()
+    expect(scan.mcp).toEqual([])
+    expect(scan.warnings).toEqual([MISSING_CONTAINER_WARNING, MISSING_CONTAINER_WARNING])
+  })
+
+  it('warns for an explicitly configured extra path with no container', async () => {
+    const extraFile = join(workspace, 'extra', 'settings.json')
+    await write(extraFile, JSON.stringify({ env: {} }))
+    const scan = await new ExternalScanner(context({ cursor: { mcp: [extraFile] } })).scan()
+    expect(scan.warnings).toEqual([MISSING_CONTAINER_WARNING])
   })
 
   it('skips files above the size bound', async () => {

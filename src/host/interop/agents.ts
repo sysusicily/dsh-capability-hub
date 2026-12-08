@@ -19,6 +19,17 @@ export interface AgentContext {
   extra: Partial<Record<AgentId, { mcp?: string[]; skills?: string[] }>>
 }
 
+/** One file the scanner reads for MCP servers. */
+export interface McpSource {
+  path: string
+  /**
+   * Whether the file exists to hold MCP servers. General settings and state
+   * files are `false`: finding no server container there only means nothing is
+   * configured, so the scanner must not report it as a problem.
+   */
+  expectServers: boolean
+}
+
 /** One agent's file table. */
 export interface AgentDefinition {
   id: AgentId
@@ -28,7 +39,7 @@ export interface AgentDefinition {
   /** Path text shown in the UI, relative to home where possible. */
   sub: string
   /** Files that may hold MCP servers, in precedence order. */
-  mcpFiles: (ctx: AgentContext) => string[]
+  mcpFiles: (ctx: AgentContext) => McpSource[]
   /** Directories scanned for skills. */
   skillRoots: (ctx: AgentContext) => string[]
   /** The config path the UI names as this agent's root. */
@@ -47,9 +58,21 @@ export function defaultAgentContext(extra: AgentContext['extra'] = {}): AgentCon
   }
 }
 
+/** A file whose only job is holding MCP servers. */
+const mcpFile = (path: string): McpSource => ({ path, expectServers: true })
+
+/** A general settings or state file that may also carry an MCP section. */
+const sharedFile = (path: string): McpSource => ({ path, expectServers: false })
+
+/** Configured extra paths are explicit, so they count as MCP files. */
 function mergeExtra(ctx: AgentContext, id: AgentId, kind: 'mcp' | 'skills'): string[] {
   const configured = ctx.extra[id]?.[kind] ?? []
   return configured.map(value => expandHome(value, ctx.home))
+}
+
+/** Extra MCP paths, treated as dedicated MCP files because the user named them. */
+function extraMcpFiles(ctx: AgentContext, id: AgentId): McpSource[] {
+  return mergeExtra(ctx, id, 'mcp').map(mcpFile)
 }
 
 const platform = process.platform
@@ -68,10 +91,11 @@ const claude: AgentDefinition = {
   sub: '~/.claude',
   format: 'json',
   mcpFiles: (ctx) => [
-    join(ctx.home, '.claude.json'),
-    join(ctx.home, '.claude/settings.json'),
-    join(ctx.cwd, '.mcp.json'),
-    ...mergeExtra(ctx, 'claude', 'mcp'),
+    // Claude Code writes this state file on first run, so an MCP-free copy is normal.
+    sharedFile(join(ctx.home, '.claude.json')),
+    sharedFile(join(ctx.home, '.claude/settings.json')),
+    mcpFile(join(ctx.cwd, '.mcp.json')),
+    ...extraMcpFiles(ctx, 'claude'),
   ],
   skillRoots: (ctx) => [join(ctx.home, '.claude/skills'), join(ctx.cwd, '.claude/skills'), ...mergeExtra(ctx, 'claude', 'skills')],
   rootLabel: (ctx) => join(ctx.home, '.claude/settings.json'),
@@ -84,7 +108,7 @@ const cursor: AgentDefinition = {
   color: '#3a5d94',
   sub: '~/.cursor',
   format: 'json',
-  mcpFiles: (ctx) => [join(ctx.home, '.cursor/mcp.json'), join(ctx.cwd, '.cursor/mcp.json'), ...mergeExtra(ctx, 'cursor', 'mcp')],
+  mcpFiles: (ctx) => [mcpFile(join(ctx.home, '.cursor/mcp.json')), mcpFile(join(ctx.cwd, '.cursor/mcp.json')), ...extraMcpFiles(ctx, 'cursor')],
   skillRoots: (ctx) => [
     join(ctx.home, '.cursor/skills'),
     join(ctx.home, '.cursor/skills-cursor'),
@@ -101,7 +125,7 @@ const codebuddy: AgentDefinition = {
   color: '#7a5195',
   sub: '~/.codebuddy',
   format: 'json',
-  mcpFiles: (ctx) => [join(ctx.home, '.codebuddy/mcp.json'), join(ctx.cwd, '.codebuddy/mcp.json'), ...mergeExtra(ctx, 'codebuddy', 'mcp')],
+  mcpFiles: (ctx) => [mcpFile(join(ctx.home, '.codebuddy/mcp.json')), mcpFile(join(ctx.cwd, '.codebuddy/mcp.json')), ...extraMcpFiles(ctx, 'codebuddy')],
   skillRoots: (ctx) => [join(ctx.home, '.codebuddy/skills'), ...mergeExtra(ctx, 'codebuddy', 'skills')],
   rootLabel: (ctx) => join(ctx.home, '.codebuddy/mcp.json'),
 }
@@ -114,9 +138,9 @@ const workbuddy: AgentDefinition = {
   sub: '~/.workbuddy',
   format: 'json',
   mcpFiles: (ctx) => [
-    join(ctx.home, '.workbuddy/mcp.json'),
-    join(ctx.home, '.workbuddy/connectors.json'),
-    ...mergeExtra(ctx, 'workbuddy', 'mcp'),
+    mcpFile(join(ctx.home, '.workbuddy/mcp.json')),
+    mcpFile(join(ctx.home, '.workbuddy/connectors.json')),
+    ...extraMcpFiles(ctx, 'workbuddy'),
   ],
   skillRoots: (ctx) => [join(ctx.home, '.workbuddy/skills'), ...mergeExtra(ctx, 'workbuddy', 'skills')],
   rootLabel: (ctx) => join(ctx.home, '.workbuddy/mcp.json'),
@@ -130,9 +154,10 @@ const codex: AgentDefinition = {
   sub: '~/.codex',
   format: 'toml',
   mcpFiles: (ctx) => [
-    join(ctx.home, '.codex/config.toml'),
-    join(ctx.home, '.config/codex/config.toml'),
-    ...mergeExtra(ctx, 'codex', 'mcp'),
+    // Codex keeps MCP servers beside models and TUI settings in one config file.
+    sharedFile(join(ctx.home, '.codex/config.toml')),
+    sharedFile(join(ctx.home, '.config/codex/config.toml')),
+    ...extraMcpFiles(ctx, 'codex'),
   ],
   skillRoots: (ctx) => [join(ctx.home, '.codex/skills'), ...mergeExtra(ctx, 'codex', 'skills')],
   rootLabel: (ctx) => join(ctx.home, '.codex/config.toml'),
@@ -146,9 +171,10 @@ const opencode: AgentDefinition = {
   sub: '~/.config/opencode',
   format: 'json',
   mcpFiles: (ctx) => [
-    join(ctx.home, '.config/opencode/opencode.json'),
-    join(ctx.cwd, 'opencode.json'),
-    ...mergeExtra(ctx, 'opencode', 'mcp'),
+    // OpenCode's config carries plugins too, so MCP is only one of its sections.
+    sharedFile(join(ctx.home, '.config/opencode/opencode.json')),
+    sharedFile(join(ctx.cwd, 'opencode.json')),
+    ...extraMcpFiles(ctx, 'opencode'),
   ],
   skillRoots: (ctx) => [join(ctx.home, '.config/opencode/skills'), ...mergeExtra(ctx, 'opencode', 'skills')],
   rootLabel: (ctx) => join(ctx.home, '.config/opencode/opencode.json'),
@@ -161,7 +187,7 @@ const vscode: AgentDefinition = {
   color: '#3f6f9c',
   sub: 'User/mcp.json',
   format: 'json',
-  mcpFiles: (ctx) => [vscodeUserConfig(ctx.home), join(ctx.cwd, '.vscode/mcp.json'), ...mergeExtra(ctx, 'vscode', 'mcp')],
+  mcpFiles: (ctx) => [mcpFile(vscodeUserConfig(ctx.home)), mcpFile(join(ctx.cwd, '.vscode/mcp.json')), ...extraMcpFiles(ctx, 'vscode')],
   skillRoots: (ctx) => [...mergeExtra(ctx, 'vscode', 'skills')],
   rootLabel: (ctx) => vscodeUserConfig(ctx.home),
 }
@@ -173,7 +199,7 @@ const windsurf: AgentDefinition = {
   color: '#2f7d78',
   sub: '~/.codeium/windsurf',
   format: 'json',
-  mcpFiles: (ctx) => [join(ctx.home, '.codeium/windsurf/mcp_config.json'), ...mergeExtra(ctx, 'windsurf', 'mcp')],
+  mcpFiles: (ctx) => [mcpFile(join(ctx.home, '.codeium/windsurf/mcp_config.json')), ...extraMcpFiles(ctx, 'windsurf')],
   skillRoots: (ctx) => [...mergeExtra(ctx, 'windsurf', 'skills')],
   rootLabel: (ctx) => join(ctx.home, '.codeium/windsurf/mcp_config.json'),
 }

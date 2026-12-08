@@ -71,8 +71,15 @@ function fakeApi(value: HubSnapshot): HubApi {
 }
 
 describe('CapabilityHubPage', () => {
+  /** Mount the page and switch to the MCP tab, since Skill is the default tab. */
+  async function renderMcpPage(value: HubSnapshot) {
+    const view = render(<CapabilityHubPage api={fakeApi(value)} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'MCP' }))
+    return view
+  }
+
   it('renders the snapshot, stats and cards', async () => {
-    render(<CapabilityHubPage api={fakeApi(snapshot([item()]))} />)
+    await renderMcpPage(snapshot([item()]))
     expect((await screen.findAllByText('GitHub')).length).toBeGreaterThan(0)
     expect(screen.getByRole('heading', { name: 'DSH 能力' })).toBeTruthy()
     expect(screen.getByText('MCP 服务器')).toBeTruthy()
@@ -87,7 +94,7 @@ describe('CapabilityHubPage', () => {
   })
 
   it('focuses search on ⌘/Ctrl+K and closes the drawer on Escape', async () => {
-    render(<CapabilityHubPage api={fakeApi(snapshot([item()]))} />)
+    await renderMcpPage(snapshot([item()]))
     fireEvent.click(await screen.findByRole('button', { name: '查看 GitHub 详情' }))
     expect((await screen.findByRole('dialog', { name: '能力详情' })).getAttribute('aria-hidden')).toBe('false')
 
@@ -107,7 +114,7 @@ describe('CapabilityHubPage', () => {
     Object.assign(URL, { createObjectURL, revokeObjectURL })
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
-    render(<CapabilityHubPage api={fakeApi(snapshot([item()]))} />)
+    await renderMcpPage(snapshot([item()]))
     fireEvent.click(await screen.findByRole('button', { name: /导出 JSON/ }))
     expect(createObjectURL).toHaveBeenCalledTimes(1)
     expect(click).toHaveBeenCalled()

@@ -32,9 +32,10 @@ export declare class ScanCache {
      * Read one file through the cache.
      * @param file - path to read.
      * @param projectCwd - workspace used for Claude Code project selection.
+     * @param expectServers - whether a missing server container is a warning.
      * @returns servers and warnings.
      */
-    read(file: string, projectCwd: string): Promise<CachedFile>;
+    read(file: string, projectCwd: string, expectServers?: boolean): Promise<CachedFile>;
     /** Drop cache entries for a path, used after an import touches DSH only. */
     invalidate(file: string): void;
 }

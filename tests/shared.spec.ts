@@ -273,35 +273,36 @@ describe('filtering, sorting and statistics', () => {
     expect(bridgeMissingCount(items)).toBe(1)
   })
 
-  it('filters by type, status and keyword including tools', () => {
+  it('filters by the Skill/MCP tab, status and keyword including tools', () => {
     const base = { ...DEFAULT_FILTER }
-    expect(visibleItems(items, { ...base, type: 'skill' }).map(entry => entry.name)).toEqual(['Review'])
-    expect(visibleItems(items, { ...base, status: 'failed' }).map(entry => entry.name)).toEqual(['GitHub'])
-    expect(visibleItems(items, { ...base, query: 'github' }).map(entry => entry.name)).toEqual(['GitHub'])
-    expect(visibleItems(items, { ...base, query: 'cursor' })).toEqual([])
-    expect(visibleItems(items, { ...base, scope: 'other', query: 'cursor' }).map(entry => entry.name)).toEqual(['Linear'])
+    expect(base.type).toBe('skill')
+    expect(visibleItems(items, base).map(entry => entry.name)).toEqual(['Review'])
+    expect(visibleItems(items, { ...base, type: 'mcp' }).map(entry => entry.name)).toEqual(['Alpha', 'GitHub'])
+    expect(visibleItems(items, { ...base, type: 'mcp', status: 'failed' }).map(entry => entry.name)).toEqual(['GitHub'])
+    expect(visibleItems(items, { ...base, type: 'mcp', query: 'github' }).map(entry => entry.name)).toEqual(['GitHub'])
+    expect(visibleItems(items, { ...base, type: 'mcp', query: 'cursor' })).toEqual([])
+    expect(visibleItems(items, { ...base, type: 'mcp', scope: 'other', query: 'cursor' }).map(entry => entry.name)).toEqual(['Linear'])
     const withTool = item({
       key: 'mcp:tools', name: 'Tools',
       tools: [{ name: 'search', description: 'search the web' }],
     })
-    expect(visibleItems([...items, withTool], { ...base, query: 'web' }).map(entry => entry.name)).toEqual(['Tools'])
+    expect(visibleItems([...items, withTool], { ...base, type: 'mcp', query: 'web' }).map(entry => entry.name)).toEqual(['Tools'])
     expect(visibleItems(items, { ...base, query: 'missing' })).toEqual([])
   })
 
   it('sorts by name and status without mutating the input', () => {
     const unmodified = [...items]
-    const byName = visibleItems(items, { ...DEFAULT_FILTER, sort: 'name' })
-    expect(byName.map(entry => entry.name)).toEqual(['Alpha', 'GitHub', 'Review'])
+    const byName = visibleItems(items, { ...DEFAULT_FILTER, type: 'mcp', sort: 'name' })
+    expect(byName.map(entry => entry.name)).toEqual(['Alpha', 'GitHub'])
     expect(items).toEqual(unmodified)
-    const byStatus = visibleItems(items, { ...DEFAULT_FILTER, sort: 'status' })
-    expect(byStatus.map(entry => entry.status)).toEqual(['failed', 'connected', 'enabled'])
+    const byStatus = visibleItems(items, { ...DEFAULT_FILTER, type: 'mcp', sort: 'status' })
+    expect(byStatus.map(entry => entry.status)).toEqual(['failed', 'connected'])
   })
 
   it('offers only meaningful status options', () => {
     expect(statusOptions('skill').map(option => option.value)).toEqual(['all', 'enabled', 'disabled'])
     expect(statusOptions('mcp').map(option => option.value)).toContain('connected')
     expect(statusOptions('mcp').map(option => option.value)).not.toContain('enabled')
-    expect(statusOptions('all').map(option => option.value)).toEqual(expect.arrayContaining(['enabled', 'connected']))
   })
 
   it('builds DSH and external statistics cards', () => {
@@ -379,7 +380,7 @@ describe('performance', () => {
       status: index % 2 === 0 ? 'connected' : 'error',
       installedScopes: index % 3 === 0 ? ['dsh', 'cursor'] : ['dsh'],
     }))
-    const filter = { ...DEFAULT_FILTER, query: 'server', sort: 'name' as const }
+    const filter = { ...DEFAULT_FILTER, type: 'mcp' as const, query: 'server', sort: 'name' as const }
     for (let warm = 0; warm < 5; warm += 1) visibleItems(items, filter)
     const started = performance.now()
     const passes = 20

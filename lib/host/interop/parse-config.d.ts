@@ -19,6 +19,18 @@ export interface ParsedConfig {
 }
 /** Which file format is being read. */
 export type ConfigFormat = 'json' | 'jsonc' | 'toml';
+/** Warning text for a document that holds no recognizable server container. */
+export declare const MISSING_CONTAINER_WARNING = "\u6CA1\u6709\u8BC6\u522B\u5230 mcpServers / servers / mcp / mcp_servers \u5BB9\u5668";
+/** How strict the caller wants the container check to be. */
+export interface ExtractOptions {
+    /**
+     * Report a document without any server container. Files that exist to hold
+     * MCP servers pass `true`; general settings and state files pass `false`,
+     * because finding no container in them is normal rather than a problem.
+     * @default true
+     */
+    reportMissingContainer?: boolean;
+}
 /**
  * Parse JSON or JSONC text, tolerating comments and trailing commas.
  * @param text - file contents.
@@ -50,17 +62,19 @@ export declare function normalizeServer(name: string, raw: unknown): NormalizeOu
  * Extract every server from a parsed document.
  * @param document - parsed JSON/JSONC/TOML value.
  * @param projectCwd - current workspace, used for Claude Code's `projects` map.
+ * @param options - whether a missing container deserves a warning.
  * @returns normalized servers plus non-fatal warnings.
  */
-export declare function extractServers(document: unknown, projectCwd?: string): ParsedConfig;
+export declare function extractServers(document: unknown, projectCwd?: string, options?: ExtractOptions): ParsedConfig;
 /**
  * Read one configuration file's text as servers.
  * @param text - file contents.
  * @param format - declared or sniffed format.
  * @param projectCwd - workspace used for Claude Code project selection.
+ * @param options - whether a missing container deserves a warning.
  * @returns normalized servers plus warnings.
  */
-export declare function parseConfigText(text: string, format: ConfigFormat, projectCwd?: string): ParsedConfig;
+export declare function parseConfigText(text: string, format: ConfigFormat, projectCwd?: string, options?: ExtractOptions): ParsedConfig;
 /**
  * Sniff a format from a file name and its prefix.
  * @param file - path.

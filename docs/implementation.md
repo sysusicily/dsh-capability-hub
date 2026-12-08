@@ -62,6 +62,7 @@ src/
 - mtime 缓存避免每 2 秒轮询重复解析。
 - JSON/JSONC 用 `jsonc-parser`（容忍注释与尾逗号），TOML 用 `smol-toml`。
 - 支持 `mcpServers`、`servers`、`mcp`、`mcp_servers` 容器，以及 Codex `[mcp_servers.*]`。
+- 只有**专门存放 MCP 的配置**（`mcp.json` / `.mcp.json` / `connectors.json`）缺少容器时才提示；`~/.claude.json`、`settings.json`、`config.toml`、`opencode.json` 这类通用设置文件没有容器属于正常情况，不会产生 warning。用户通过 `agents.<id>.mcp` 显式指定的路径按专用文件处理。
 - 坏文件与超大文件记录为 warning，不阻断其它来源；空目录只是没有能力。
 
 第三方项目在快照中标记 `status: 'configured'`、`toolCountKnown: false`，不会 spawn 进程探测。

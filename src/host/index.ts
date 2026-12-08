@@ -58,7 +58,7 @@ export default class CapabilityHubPlugin {
   constructor(ctx: Context, config: Config = {}) {
     const dshHome = resolvePath(config.dshHome, 'DSH_HOME', join(homedir(), '.dsh'))
     const agentsHome = resolvePath(config.agentsHome, 'DSH_AGENTS_HOME', join(homedir(), '.agents'))
-    const policy = (ctx as unknown as { sandboxPolicy?: { workspaceRoot?: string } }).sandboxPolicy
+    const policy = ctx.get('sandboxPolicy', false) as { workspaceRoot?: string } | undefined
     const workspaceRoot = resolvePath(config.workspaceRoot ?? policy?.workspaceRoot, 'DSH_WORKSPACE', process.cwd())
 
     const queue = new SerialQueue()

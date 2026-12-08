@@ -8,7 +8,7 @@ export interface ViewFilter {
     scope: ScopeView;
     agent: AgentId | 'all';
     bridge: BridgeMode;
-    type: CapabilityKind | 'all';
+    type: CapabilityKind;
     status: CapabilityStatus | 'all';
     query: string;
     sort: 'default' | 'name' | 'status';
@@ -49,11 +49,11 @@ export declare function bridgeMissingCount(items: CapabilityItem[]): number;
  */
 export declare function visibleItems(items: CapabilityItem[], filter: ViewFilter): CapabilityItem[];
 /**
- * The status options offered for a type filter.
- * @param type - current type filter.
+ * The status options offered for the selected type tab.
+ * @param type - current type tab; there is no combined "all" tab.
  * @returns status values and their labels, starting with "all".
  */
-export declare function statusOptions(type: CapabilityKind | 'all'): Array<{
+export declare function statusOptions(type: CapabilityKind): Array<{
     value: CapabilityStatus | 'all';
     label: string;
 }>;

@@ -5,7 +5,7 @@
  * undo toast.
  */
 import type {
-  AgentId, BulkImportResult, CapabilityItem, CapabilityStatus, CatalogItem,
+  AgentId, BulkImportResult, CapabilityItem, CapabilityKind, CapabilityStatus, CatalogItem,
   HubSnapshot, InstallItemResult, InstallResult, ParsedMcpPreview, SkillInstallInput,
 } from '../shared/types.js'
 import { DEFAULT_FILTER, statsFor, visibleItems, type ViewFilter } from '../shared/filter.js'
@@ -20,6 +20,12 @@ export type DrawerTab = 'overview' | 'config' | 'scope' | 'tools'
 
 /** Install dialog tabs. */
 export type InstallTab = 'paste' | 'discover' | 'skill' | 'catalog'
+
+/** Source tabs offered for each capability kind, first one is the default. */
+export const INSTALL_TABS: Record<CapabilityKind, readonly InstallTab[]> = {
+  mcp: ['paste', 'discover', 'catalog'],
+  skill: ['skill', 'discover', 'catalog'],
+}
 
 /** Toast lifetime, matching the Host undo window. */
 export const TOAST_MS = 5000
@@ -54,6 +60,7 @@ export interface HubState {
   drawerOpen: boolean
   drawerTab: DrawerTab
   modal: ModalState
+  installKind: CapabilityKind
   installTab: InstallTab
   pending: ReadonlySet<string>
   toasts: Toast[]
@@ -70,7 +77,8 @@ const INITIAL: HubState = {
   drawerOpen: false,
   drawerTab: 'overview',
   modal: null,
-  installTab: 'paste',
+  installKind: 'skill',
+  installTab: 'skill',
   pending: new Set(),
   toasts: [],
 }
@@ -253,7 +261,8 @@ export class HubStore {
 
   clearFilters(): void {
     if (this.queryTimer !== undefined) clearTimeout(this.queryTimer)
-    this.patch({ queryDraft: '', filter: { ...this.state.filter, query: '', type: 'all', status: 'all' } })
+    // The MCP/Skill tab is navigation, not a filter: clearing keeps it.
+    this.patch({ queryDraft: '', filter: { ...this.state.filter, query: '', status: 'all' } })
   }
 
   setListView(view: ListView): void {
@@ -278,16 +287,42 @@ export class HubStore {
 
   // -------------------------------------------------------------------- modals
 
+  /** Opens on the page's current MCP/Skill tab, or on the kind of `only`. */
   openInstall(only?: string): void {
-    this.patch({ modal: { kind: 'install', ...(only === undefined ? {} : { only }) }, installTab: 'paste' })
+    const kind = this.installKindFor(only)
+    this.patch({
+      modal: { kind: 'install', ...(only === undefined ? {} : { only }) },
+      installKind: kind,
+      installTab: INSTALL_TABS[kind][0]!,
+    })
   }
 
   openInstallTab(tab: InstallTab, only?: string): void {
-    this.patch({ modal: { kind: 'install', ...(only === undefined ? {} : { only }) }, installTab: tab })
+    const kind = tab === 'paste' ? 'mcp' : tab === 'skill' ? 'skill' : this.installKindFor(only)
+    this.patch({
+      modal: { kind: 'install', ...(only === undefined ? {} : { only }) },
+      installKind: kind,
+      installTab: tab,
+    })
+  }
+
+  setInstallKind(kind: CapabilityKind): void {
+    if (kind === this.state.installKind) return
+    const tab = this.state.installTab
+    this.patch({
+      installKind: kind,
+      installTab: INSTALL_TABS[kind].includes(tab) ? tab : INSTALL_TABS[kind][0]!,
+    })
   }
 
   setInstallTab(tab: InstallTab): void {
     this.patch({ installTab: tab })
+  }
+
+  private installKindFor(only: string | undefined): CapabilityKind {
+    if (only?.startsWith('mcp:') === true) return 'mcp'
+    if (only?.startsWith('skill:') === true) return 'skill'
+    return this.state.filter.type
   }
 
   openUninstall(key: string): void {

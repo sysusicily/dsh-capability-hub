@@ -189,6 +189,7 @@ describe('HubStore stream and view state', () => {
     ]))
     const store = await liveStore(api)
     stores.push(store)
+    store.setType('mcp')
     store.setQuery('git')
     expect(store.getState().queryDraft).toBe('git')
     expect(store.getState().filter.query).toBe('')
@@ -204,7 +205,8 @@ describe('HubStore stream and view state', () => {
     store.clearFilters()
     await vi.advanceTimersByTimeAsync(200)
     expect(store.getState().queryDraft).toBe('')
-    expect(store.getState().filter).toEqual({ ...DEFAULT_FILTER, scope: 'dsh' })
+    // Clearing the filters keeps the open MCP/Skill tab.
+    expect(store.getState().filter).toEqual({ ...DEFAULT_FILTER, type: 'mcp', scope: 'dsh' })
   })
 
   it('keeps view state through filters and closes the drawer on navigation', async () => {
@@ -215,6 +217,7 @@ describe('HubStore stream and view state', () => {
     ]))
     const store = await liveStore(api)
     stores.push(store)
+    store.setType('mcp')
     store.openItem('mcp:github')
     expect(store.getState().drawerOpen).toBe(true)
     expect(selectSelected(store.getState())?.name).toBe('GitHub')
@@ -258,10 +261,16 @@ describe('HubStore stream and view state', () => {
     stores.push(store)
     store.openInstall()
     expect(store.getState().modal).toEqual({ kind: 'install' })
+    expect(store.getState()).toMatchObject({ installKind: 'skill', installTab: 'skill' })
     store.setInstallTab('catalog')
     expect(store.getState().installTab).toBe('catalog')
+    store.setInstallKind('mcp')
+    expect(store.getState()).toMatchObject({ installKind: 'mcp', installTab: 'catalog' })
+    store.setInstallTab('paste')
+    store.setInstallKind('skill')
+    expect(store.getState()).toMatchObject({ installKind: 'skill', installTab: 'skill' })
     store.openInstallTab('discover', 'mcp:a')
-    expect(store.getState()).toMatchObject({ installTab: 'discover', modal: { kind: 'install', only: 'mcp:a' } })
+    expect(store.getState()).toMatchObject({ installKind: 'mcp', installTab: 'discover', modal: { kind: 'install', only: 'mcp:a' } })
     store.closeModal()
     store.openUninstall('mcp:a')
     expect(store.getState().modal).toEqual({ kind: 'uninstall', key: 'mcp:a' })
@@ -617,6 +626,7 @@ describe('store helpers', () => {
       drawerOpen: false,
       drawerTab: 'overview',
       modal: null,
+      installKind: 'mcp',
       installTab: 'paste',
       pending: new Set(),
       toasts: [],
