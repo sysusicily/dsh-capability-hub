@@ -2,7 +2,7 @@
  * The 236px in-page sidebar: brand, three views, agent sub-navigation, tools
  * and the connection footer. Every count is recomputed from the live snapshot.
  */
-import type { CSSProperties, ReactNode } from 'react'
+import { useEffect, type CSSProperties, ReactNode } from 'react'
 import type { AgentId } from '../../shared/types.js'
 import { Icon } from '../icons.js'
 import type { HubState, HubStore } from '../store.js'
@@ -25,7 +25,10 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
     0,
   )
   const bridgeCount = snapshot?.bridgeMissingCount ?? 0
-  const others = agents.filter(agent => agent.id !== 'dsh')
+  // Only agents whose config or skill path exists on this machine. The scanner
+  // still knows the full catalog; uninstalled rows stay out of the subnav.
+  const installed = agents.filter(agent => agent.id !== 'dsh' && agent.available)
+  const installedIds = installed.map(agent => agent.id).join('\0')
 
   const liveLabel = state.connection === 'live'
     ? '本地管理 API 已连接'
@@ -37,6 +40,12 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
     if (state.filter.scope !== 'other') store.setScope('other')
     store.setAgent(id)
   }
+
+  useEffect(() => {
+    if (snapshot === null || state.filter.scope !== 'other' || state.filter.agent === 'all') return
+    if (installedIds.split('\0').includes(state.filter.agent)) return
+    store.setAgent('all')
+  }, [installedIds, snapshot, state.filter.agent, state.filter.scope, store])
 
   return (
     <aside className="ch-sidebar" aria-label="能力视图">
@@ -78,19 +87,21 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
             >
               全部
             </button>
-            {others.map(agent => (
+            {installed.map(agent => (
               <button
                 key={agent.id}
                 type="button"
                 className={state.filter.agent === agent.id ? 'active' : ''}
-                disabled={!agent.available}
-                title={agent.available ? agent.root : `${agent.name} 的本机配置未检测到`}
+                title={agent.root}
                 onClick={() => openAgent(agent.id)}
               >
                 <i className="ch-dot" style={{ '--ch-agent': agent.color } as CSSProperties} />
                 {agent.name}
               </button>
             ))}
+            {installed.length === 0 ? (
+              <p className="ch-subnav-empty">本机未检测到已安装的 Agent</p>
+            ) : null}
           </div>
         ) : null}
         <button

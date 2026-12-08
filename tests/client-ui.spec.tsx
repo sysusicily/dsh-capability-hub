@@ -4,9 +4,10 @@
  * the drawer renders real tabs and the dsh-only matrix, dialogs pin the target
  * to DSH, and toasts expose the undo action.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CapabilityCard } from '../src/shell/components/CapabilityCard.js'
+import { Sidebar } from '../src/shell/components/Sidebar.js'
 import { Drawer } from '../src/shell/components/Drawer.js'
 import { DialogHost, Toasts } from '../src/shell/components/Dialogs.js'
 import { Toolbar } from '../src/shell/components/Toolbar.js'
@@ -420,6 +421,51 @@ describe('Dialogs', () => {
     render(<DialogHost state={withActivity} store={store()} />)
     expect(screen.getByText('安装 MCP 服务「GitHub」')).toBeTruthy()
     expect(screen.getByText('可撤销')).toBeTruthy()
+  })
+})
+
+describe('Sidebar', () => {
+  function sidebarStore(): HubStore {
+    return {
+      ...store(),
+      setScope: vi.fn(),
+      setAgent: vi.fn(),
+      openActivity: vi.fn(),
+      openIntegration: vi.fn(),
+    } as unknown as HubStore
+  }
+
+  it('lists only agents installed on this machine', () => {
+    const actions = sidebarStore()
+    const page = state({
+      filter: { ...DEFAULT_FILTER, scope: 'other' },
+      snapshot: { ...snapshot([item()]), agents: [dsh, cursor, claude] },
+    })
+    render(<Sidebar state={page} store={actions} />)
+    const subnav = screen.getByRole('navigation', { name: '能力视图' }).querySelector('.ch-subnav')
+    expect(subnav).toBeTruthy()
+    expect(within(subnav as HTMLElement).getByRole('button', { name: 'Cursor' })).toBeTruthy()
+    expect(within(subnav as HTMLElement).queryByRole('button', { name: 'Claude Code' })).toBeNull()
+    expect(actions.setAgent).not.toHaveBeenCalled()
+  })
+
+  it('returns to 全部 when the selected agent is not installed', () => {
+    const actions = sidebarStore()
+    const page = state({
+      filter: { ...DEFAULT_FILTER, scope: 'other', agent: 'claude' },
+      snapshot: { ...snapshot([item()]), agents: [dsh, cursor, claude] },
+    })
+    render(<Sidebar state={page} store={actions} />)
+    expect(actions.setAgent).toHaveBeenCalledWith('all')
+  })
+
+  it('explains an empty install list', () => {
+    const page = state({
+      filter: { ...DEFAULT_FILTER, scope: 'other' },
+      snapshot: { ...snapshot([]), agents: [dsh, claude] },
+    })
+    render(<Sidebar state={page} store={sidebarStore()} />)
+    expect(screen.getByText('本机未检测到已安装的 Agent')).toBeTruthy()
   })
 })
 
