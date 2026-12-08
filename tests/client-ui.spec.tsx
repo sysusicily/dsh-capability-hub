@@ -459,6 +459,20 @@ describe('Sidebar', () => {
     expect(actions.setAgent).toHaveBeenCalledWith('all')
   })
 
+  it('counts each external capability once', () => {
+    const page = state({
+      snapshot: snapshot([
+        item({ installedScopes: ['dsh', 'cursor', 'claude'] }),
+        item({ key: 'skill:review', kind: 'skill', name: 'Review', installedScopes: ['cursor'] }),
+        item({ key: 'mcp:only-dsh', name: 'Only DSH', installedScopes: ['dsh'] }),
+      ]),
+    })
+    render(<Sidebar state={page} store={sidebarStore()} />)
+    const nav = screen.getByRole('navigation', { name: '能力视图' })
+    expect(within(within(nav).getByRole('button', { name: /其它 Agent/ })).getByText('2')).toBeTruthy()
+    expect(within(within(nav).getByRole('button', { name: /DSH 能力/ })).getByText('2')).toBeTruthy()
+  })
+
   it('explains an empty install list', () => {
     const page = state({
       filter: { ...DEFAULT_FILTER, scope: 'other' },

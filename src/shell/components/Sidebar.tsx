@@ -3,6 +3,7 @@
  * and the connection footer. Every count is recomputed from the live snapshot.
  */
 import { useEffect, type CSSProperties, ReactNode } from 'react'
+import { installedExternally } from '../../shared/filter.js'
 import type { AgentId } from '../../shared/types.js'
 import { Icon } from '../icons.js'
 import type { HubState, HubStore } from '../store.js'
@@ -20,10 +21,9 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
   const items = snapshot?.items ?? []
   const agents = snapshot?.agents ?? []
   const dshCount = items.filter(inDsh).length
-  const externalCount = items.reduce(
-    (total, item) => total + item.installedScopes.filter(scope => scope !== 'dsh').length,
-    0,
-  )
+  // One row in「其它 Agent / 全部」, not one tally per Agent. The same capability
+  // installed on Cursor and Claude counts once, matching the deduped list.
+  const externalCount = items.filter(installedExternally).length
   const bridgeCount = snapshot?.bridgeMissingCount ?? 0
   // Only agents whose config or skill path exists on this machine. The scanner
   // still knows the full catalog; uninstalled rows stay out of the subnav.
@@ -75,7 +75,7 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
         >
           <Icon name="grid" />
           其它 Agent
-          <span className="ch-count">{externalCount}</span>
+          <span className="ch-count" title="本机其它 Agent 上的能力条数，同名只计一次">{externalCount}</span>
           <Icon name="down" className="ch-caret" />
         </button>
         {state.filter.scope === 'other' ? (
