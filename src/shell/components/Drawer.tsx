@@ -14,7 +14,8 @@ import {
   agentsById, diagnostic, DSH_ONLY_HINT, inDsh, READ_ONLY_HINT, sourceText,
   statusLabel, targetId, updatedText,
 } from '../view.js'
-import { Avatar, CatalogMark, Section, StatusBadge } from './common.js'
+import { Avatar, Section, StatusBadge } from './common.js'
+import { PathLine, SkillDoc } from './SkillDoc.js'
 
 /** One key/value row. */
 function Kv({ term, children }: { term: string; children: ReactNode }): ReactNode {
@@ -191,10 +192,10 @@ function ScopeRow({ agent, item, pending, store }: {
         <br />
         <span className="ch-faint" style={{ fontSize: 11 }}>{agent.sub}</span>
       </div>
-      <span className={on ? 'ch-state on' : 'ch-state'}>{on ? '已安装' : '未安装'}</span>
+        <span className={on ? 'ch-state on' : 'ch-state'}>{on ? '已安装' : '未安装'}</span>
       <button
         type="button"
-        className="ch-mini"
+        className={writable ? `ch-textbtn${on ? ' ch-quiet-danger' : ''}` : 'ch-mini'}
         disabled={!writable}
         aria-label={label}
         title={label}
@@ -204,14 +205,111 @@ function ScopeRow({ agent, item, pending, store }: {
           else void store.installKey(item.key)
         }}
       >
-        <Icon name={on ? 'check' : 'plus'} />
+        {writable ? (on ? '卸载' : '安装') : <Icon name={on ? 'check' : 'plus'} />}
       </button>
     </div>
   )
 }
 
+/** Failure, credential and "not in DSH" notes shared by both overviews. */
+function StatusNotes({ item, installed, ownerName }: {
+  item: CapabilityItem
+  installed: boolean
+  ownerName?: string
+}): ReactNode {
+  const detail = diagnostic(item)
+  const waiting = item.status === 'failed' || item.status === 'reconnecting' || item.status === 'waiting-auth' || item.status === 'waiting-credential'
+  return (
+    <>
+      {detail !== undefined && waiting ? (
+        <div className="ch-impact">
+          <Icon name={item.status === 'failed' ? 'alert' : 'shield'} />
+          <div>
+            {item.status === 'failed' ? '最近一次失败：' : statusLabel(item)}
+            <span className="ch-mono" style={{ marginLeft: 4 }}>{detail}</span>
+          </div>
+        </div>
+      ) : null}
+      {item.needsCredential ? (
+        <div className="ch-impact">
+          <Icon name="shield" />
+          <div>该服务器需要凭据。配置中的敏感值始终以掩码显示，明文不会进入页面或导出。</div>
+        </div>
+      ) : null}
+      {!installed ? (
+        <div className="ch-impact">
+          <Icon name="info" />
+          <div>这项能力当前只在 {ownerName ?? item.sourceLabel} 中安装。{DSH_ONLY_HINT}。</div>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+/** One plain sentence for the model catalog. The raw note is written for the card badge. */
+function catalogSentence(item: CapabilityItem, note: { listed: boolean; label?: string; detail?: string }): string | undefined {
+  switch (note.label) {
+    case '模型不可调用':
+      return `模型不会自动选用它。只有输入 /${item.name} 时，正文才会进入对话。`
+    case '已停用':
+      return '已停用，模型在对话里看不到它。'
+    case '来源已失效':
+      return '这份技能已经不在了，模型看不到它。'
+    case '停用未挡住':
+    case '停用未生效':
+      return '页面上记为停用，但模型目录里仍然有它。'
+    default:
+      return note.listed ? '模型可以在对话里选用它。' : note.detail
+  }
+}
+
+/** Skill overview: what it does, who can call it, then the quiet facts. */
+function SkillOverview({ item, ownerName, onCopy }: {
+  item: CapabilityItem
+  ownerName?: string
+  onCopy: (text: string) => void
+}): ReactNode {
+  const catalog = skillCatalogNote(item)
+  const hint = catalog === undefined ? undefined : catalogSentence(item, catalog)
+  const modelOn = item.skill?.modelInvocable === true
+  const userOn = item.skill?.userInvocable === true
+  return (
+    <>
+      <div className="ch-read">
+        <p className="ch-skill-lead">
+          {item.description.length > 0 ? item.description : '暂无描述'}
+        </p>
+        <div className="ch-pillrow" aria-label="调用方式">
+          <span className={modelOn ? 'ch-badge ch-ok' : 'ch-badge ch-warn'}>
+            {modelOn ? '模型可调用' : '模型不可调用'}
+          </span>
+          <span className={userOn ? 'ch-badge ch-info' : 'ch-badge'}>
+            {userOn ? '用户可调用' : '用户不可调用'}
+          </span>
+        </div>
+        {hint !== undefined ? <p className="ch-hintline">{hint}</p> : null}
+        <dl className="ch-kv ch-facts">
+          <Kv term="标识"><span className="ch-mono">{item.key}</span></Kv>
+          <Kv term="来源">
+            {item.sourceLabel || item.source || '—'}
+            {ownerName !== undefined ? ` · ${ownerName}` : ''}
+          </Kv>
+          <Kv term="最近更新">{updatedText(item)}</Kv>
+        </dl>
+      </div>
+      {item.target.length > 0 ? <PathLine path={item.target} onCopy={() => onCopy(item.target)} /> : null}
+      <StatusNotes item={item} installed={inDsh(item)} {...(ownerName === undefined ? {} : { ownerName })} />
+    </>
+  )
+}
+
 /** The drawer for one selected capability. */
-export function Drawer({ state, store }: { state: HubState; store: HubStore }): ReactNode {
+export function Drawer({ state, store, width = 468 }: {
+  state: HubState
+  store: HubStore
+  /** Pixel width. Wide panes pass a larger value so the panel meets the main column. */
+  width?: number
+}): ReactNode {
   const item = selectSelected(state)
   const open = state.drawerOpen && item !== undefined
   const mounted = usePresence(open, 240)
@@ -219,17 +317,14 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
   useFocusTrap(open, ref)
   const [content, setContent] = useState<SkillContentView | null>(null)
   const [contentError, setContentError] = useState<string | null>(null)
-  const [showFull, setShowFull] = useState(false)
 
   const skill = item?.kind === 'skill'
-  const catalog = item === undefined ? undefined : skillCatalogNote(item)
   const tab = skill && state.drawerTab === 'tools' ? 'overview' : state.drawerTab
   const name = item?.name
 
   useEffect(() => {
     setContent(null)
     setContentError(null)
-    setShowFull(false)
   }, [name, tab])
 
   useEffect(() => {
@@ -250,7 +345,6 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
   const byId = agentsById(state.snapshot)
   const installed = inDsh(item)
   const pending = state.pending.has(item.key)
-  const detail = diagnostic(item)
   const totalTools = item.toolCount ?? item.tools.length
   const agentForOwner = byId.get(item.owner)
 
@@ -279,6 +373,7 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
     <aside
       ref={ref}
       className={open ? 'ch-drawer show' : 'ch-drawer'}
+      style={{ '--ch-drawer-w': `${width}px` } as CSSProperties}
       role="dialog"
       aria-modal={open}
       aria-label="能力详情"
@@ -287,8 +382,11 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
       <div className="ch-drawer-head">
         <div className="ch-row">
           <Avatar name={item.name} skill={skill} />
-          <div style={{ minWidth: 0 }}>
-            <h2>{item.name}</h2>
+          <div className="ch-drawer-id">
+            <div className="ch-titleline">
+              <h2>{item.name}</h2>
+              <StatusBadge item={item} />
+            </div>
             <div className="ch-sub">{skill ? 'Skill' : 'MCP 服务器'} · {sourceText(item)}</div>
           </div>
           <button
@@ -317,96 +415,58 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
       </div>
       <div className="ch-drawer-body">
         {tab === 'overview' ? (
-          <>
-            <Section title="状态">
-              <dl className="ch-kv">
-                <Kv term="运行状态"><StatusBadge item={item} /></Kv>
-                <Kv term="标识"><span className="ch-mono">{item.key}</span></Kv>
-                <Kv term={skill ? '入口文件' : '连接方式'}>
-                  <span className="ch-mono">{item.target || '—'}</span>
-                </Kv>
-                {skill ? (
-                  <Kv term="调用方式">
-                    模型{item.skill?.modelInvocable ? '可调用' : '不可调用'} · 用户{item.skill?.userInvocable ? '可调用' : '不可调用'}
-                  </Kv>
-                ) : (
+          skill ? (
+            <SkillOverview
+              item={item}
+              onCopy={copy}
+              {...(agentForOwner === undefined ? {} : { ownerName: agentForOwner.name })}
+            />
+          ) : (
+            <>
+              <Section title="状态">
+                <dl className="ch-kv">
+                  <Kv term="运行状态"><StatusBadge item={item} /></Kv>
+                  <Kv term="标识"><span className="ch-mono">{item.key}</span></Kv>
+                  <Kv term="连接方式"><span className="ch-mono">{item.target || '—'}</span></Kv>
                   <Kv term="工具数量">{item.toolCountKnown ? `${totalTools} 个` : '未探测'}</Kv>
-                )}
-                {item !== undefined && catalog !== undefined ? (
-                  <Kv term="模型目录">
-                    {catalog.listed && catalog.label === undefined
-                      ? '会写入 <available_skills>'
-                      : <CatalogMark item={item} />}
+                  <Kv term="最近更新">{updatedText(item)}</Kv>
+                  <Kv term="来源">
+                    {item.sourceLabel || item.source || '—'}
+                    {agentForOwner !== undefined ? ` · ${agentForOwner.name}` : ''}
                   </Kv>
-                ) : null}
-                <Kv term="最近更新">{updatedText(item)}</Kv>
-                <Kv term="来源">
-                  {item.sourceLabel || item.source || '—'}
-                  {agentForOwner !== undefined ? ` · ${agentForOwner.name}` : ''}
-                </Kv>
-              </dl>
-            </Section>
-            <Section title="说明">
-              <p style={{ fontSize: 13, color: 'var(--ch-muted)', margin: 0 }}>
-                {item.description.length > 0 ? item.description : '暂无描述'}
-              </p>
-            </Section>
-            {detail !== undefined && (item.status === 'failed' || item.status === 'reconnecting' || item.status === 'waiting-auth' || item.status === 'waiting-credential') ? (
-              <div className="ch-impact">
-                <Icon name={item.status === 'failed' ? 'alert' : 'shield'} />
-                <div>
-                  {item.status === 'failed' ? '最近一次失败：' : statusLabel(item)}
-                  <span className="ch-mono" style={{ marginLeft: 4 }}>{detail}</span>
-                </div>
-              </div>
-            ) : null}
-            {item.needsCredential ? (
-              <div className="ch-impact">
-                <Icon name="shield" />
-                <div>该服务器需要凭据。配置中的敏感值始终以掩码显示，明文不会进入页面或导出。</div>
-              </div>
-            ) : null}
-            {!installed ? (
-              <div className="ch-impact">
-                <Icon name="info" />
-                <div>这项能力当前只在 {agentForOwner?.name ?? item.sourceLabel} 中安装。{DSH_ONLY_HINT}。</div>
-              </div>
-            ) : null}
-          </>
+                </dl>
+              </Section>
+              <Section title="说明">
+                <p className="ch-prose">
+                  {item.description.length > 0 ? item.description : '暂无描述'}
+                </p>
+              </Section>
+              <StatusNotes
+                item={item}
+                installed={installed}
+                {...(agentForOwner === undefined ? {} : { ownerName: agentForOwner.name })}
+              />
+            </>
+          )
         ) : null}
 
         {tab === 'config' ? (
           skill ? (
-            <Section title="SKILL.md · frontmatter">
-              {contentError !== null ? (
-                <div className="ch-errorbar"><Icon name="alert" />{contentError}</div>
-              ) : content === null ? (
-                <div className="ch-loading" style={{ padding: '30px 0' }}>
-                  <div className="ch-spinner" />
-                  正在读取定义…
-                </div>
-              ) : (
-                <>
-                  <pre className="ch-code">{showFull ? content.markdown : `${content.markdown.slice(0, 900)}\n…`}</pre>
-                  <div className="ch-code-bar">
-                    <button type="button" className="ch-btn ch-sm" onClick={() => copy(content.markdown)}>
-                      <Icon name="copy" />
-                      复制
-                    </button>
-                    <button type="button" className="ch-btn ch-sm" onClick={() => setShowFull(value => !value)}>
-                      <Icon name="code" />
-                      {showFull ? '收起定义' : '查看完整定义'}
-                    </button>
-                  </div>
-                  {content.truncated ? (
-                    <p className="ch-faint" style={{ fontSize: 11.5, marginTop: 7 }}>定义超过 Host 的读取上限，已截断展示。</p>
-                  ) : null}
-                  {content.path !== undefined ? (
-                    <p className="ch-faint ch-mono" style={{ fontSize: 11.5, marginTop: 7, wordBreak: 'break-all' }}>{content.path}</p>
-                  ) : null}
-                </>
-              )}
-            </Section>
+            contentError !== null ? (
+              <div className="ch-errorbar"><Icon name="alert" />{contentError}</div>
+            ) : content === null ? (
+              <div className="ch-loading" style={{ padding: '48px 0' }}>
+                <div className="ch-spinner" />
+                正在读取定义…
+              </div>
+            ) : (
+              <SkillDoc
+                markdown={content.markdown}
+                truncated={content.truncated}
+                onCopy={copy}
+                {...(content.path === undefined ? {} : { path: content.path })}
+              />
+            )
           ) : item.managed.canEdit ? (
             <>
               <Section title="服务器配置">
@@ -446,11 +506,11 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
         ) : null}
 
         {tab === 'scope' ? (
-          <Section title="安装范围矩阵">
-            {matrix}
-            <p className="ch-faint" style={{ fontSize: 11.5, margin: '9px 0 0' }}>
-              {DSH_ONLY_HINT}。同名能力在每个 Agent 中独立生效，DSH 行可切换安装或卸载。
+          <Section title="安装位置">
+            <p className="ch-scope-lead">
+              同名能力在每个 Agent 里各自生效。只有 DeepSeek Harness 可以在这里安装或卸载，其它 Agent 只展示本机已有的安装。
             </p>
+            {matrix}
           </Section>
         ) : null}
 
@@ -477,7 +537,7 @@ export function Drawer({ state, store }: { state: HubState; store: HubStore }): 
       <div className="ch-drawer-foot">
         <button
           type="button"
-          className="ch-btn"
+          className="ch-btn ch-ghost"
           disabled
           title={DSH_ONLY_HINT}
           aria-label={`安装到其它 Agent（${DSH_ONLY_HINT}）`}

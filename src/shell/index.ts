@@ -34,7 +34,7 @@ export async function apply(ctx: Context): Promise<void> {
       name: 'sidebar.panellist',
       id: PANEL_ID,
       order: 40,
-      label: () => '能力中心',
+      label: () => '能力中心「Skill / MCP」',
     }, CapabilityHubIcon))
     hubCtx.slots.inject('main', () => hubCtx.slots.register({
       name: 'main',

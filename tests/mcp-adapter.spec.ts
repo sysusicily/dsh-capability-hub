@@ -390,6 +390,116 @@ describe('DshMcpAdapter writes', () => {
   })
 })
 
+describe('DshMcpAdapter on DSH 0.2.2 dictionary hosts', () => {
+  interface LegacyEntry {
+    options: { id: string; name: string; config: Record<string, unknown> }
+  }
+
+  function makeLegacy(): { adapter: DshMcpAdapter; fake: Fake; entry: LegacyEntry } {
+    const entry: LegacyEntry = {
+      options: { id: 'mcp-manager', name: '@deepseek-ai/dsh-mcp-manager', config: { servers: {} } },
+    }
+    const { adapter, fake } = make()
+    const editor = (fake.ctx as unknown as { configEditor: Record<string, unknown> }).configEditor
+    delete editor.insert
+    delete editor.editRow
+    delete editor.remove
+    editor.entries = () => [entry]
+    editor.configuration = () => [{
+      entry,
+      inherited: {},
+      override: entry.options.config,
+      inserted: false,
+    }]
+    editor.edit = async (
+      target: LegacyEntry,
+      change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => Record<string, unknown>,
+    ) => {
+      target.options.config = change(target.options.config, {})
+      const written = target.options.config.servers
+      fake.managerServers = written !== null && typeof written === 'object' && !Array.isArray(written)
+        ? { ...fake.managerServers, ...(written as Record<string, Record<string, unknown>>) }
+        : {}
+    }
+    ;(fake.ctx as unknown as { loader: { entries: () => LegacyEntry[] } }).loader = { entries: () => [entry] }
+    return { adapter, fake, entry }
+  }
+
+  it('lists profile servers as editable and inherited servers as read-only', async () => {
+    const { adapter, fake, entry } = makeLegacy()
+    entry.options.config = {
+      servers: {
+        github: { transport: 'stdio', command: 'npx', env: { TOKEN: 'plain' } },
+      },
+    }
+    fake.managerServers = {
+      github: { transport: 'stdio', command: 'npx', env: { TOKEN: 'plain' } },
+      inherited: { transport: 'stdio', command: 'mgr' },
+    }
+    fake.views = [{ name: 'github', configured: true, status: { state: 'connected', toolCount: 1 } }]
+    const result = await adapter.list()
+    expect(result.items.map(item => item.name)).toEqual(['github', 'inherited'])
+    expect(result.items[0]).toMatchObject({
+      source: 'user-dsh',
+      managed: { canEdit: true, canToggle: true, canRestart: true, canRemove: true },
+    })
+    expect(result.items[0]?.config).toMatchObject({ env: { TOKEN: SECRET_MASK } })
+    expect(result.items[1]).toMatchObject({
+      source: 'dsh-config',
+      managed: { canEdit: false, canRemove: false, readOnlyReason: 'manager-config' },
+    })
+  })
+
+  it('installs, updates, toggles and removes a dictionary entry without server rows', async () => {
+    const { adapter, fake, entry } = makeLegacy()
+    const installed = await adapter.install({
+      name: 'github', transport: 'stdio', command: 'npx', env: { TOKEN: 'plain' },
+    })
+    const servers = () => entry.options.config.servers as Record<string, Record<string, unknown>>
+    expect(servers().github).toMatchObject({
+      transport: 'stdio',
+      command: 'npx',
+      env: { TOKEN: '${credential:CH_GITHUB_ENV_TOKEN}' },
+    })
+    expect(servers().github).not.toHaveProperty('serverName')
+    expect(fake.entries).toEqual([])
+    expect(fake.setEnabledCalls).toEqual([])
+    expect(fake.credentialCalls).toEqual([['CH_GITHUB_ENV_TOKEN', 'plain']])
+
+    const updated = await adapter.update('github', {
+      name: 'github', transport: 'stdio', command: 'node', env: { TOKEN: SECRET_MASK },
+    })
+    expect(updated.ok).toBe(true)
+    expect(servers().github).toMatchObject({ command: 'node', env: { TOKEN: '${credential:CH_GITHUB_ENV_TOKEN}' } })
+
+    const toggled = await adapter.setEnabled('github', false)
+    expect(toggled).toMatchObject({ ok: true, application: 'applied' })
+    expect(servers().github?.enabled).toBe(false)
+    expect(fake.setEnabledCalls).toEqual([])
+
+    const restarted = await adapter.restart('github')
+    expect(restarted.ok).toBe(true)
+    expect(fake.restarts).toEqual(['github'])
+
+    const removed = await adapter.remove('github')
+    expect(removed.ok).toBe(true)
+    expect(servers().github).toBeUndefined()
+    expect(installed.undoToken).toBeDefined()
+  })
+
+  it('refuses inherited dictionary servers and a missing manager row', async () => {
+    const { adapter, fake } = makeLegacy()
+    fake.managerServers = { inherited: { transport: 'stdio', command: 'mgr' } }
+    await expect(adapter.remove('inherited')).rejects.toThrow(/mcpManager\.servers/)
+    await expect(adapter.install({ name: 'inherited', transport: 'stdio', command: 'x' })).rejects.toThrow(/已存在/)
+
+    const bare = makeLegacy()
+    ;(bare.fake.ctx as unknown as { configEditor: { entries: () => never[] } }).configEditor.entries = () => []
+    ;(bare.fake.ctx as unknown as { loader: { entries: () => never[] } }).loader.entries = () => []
+    await expect(bare.adapter.install({ name: 'github', transport: 'stdio', command: 'x' })).rejects.toThrow(/未找到 MCP 管理器/)
+  })
+})
+
 describe('helpers', () => {
   it('reads nested config paths', () => {
     const config = { env: { TOKEN: 'x' }, args: ['a', 'b'] }

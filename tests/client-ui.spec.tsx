@@ -274,7 +274,57 @@ describe('Drawer', () => {
     expect(screen.getByRole('tab', { name: '定义' })).toBeTruthy()
     expect((screen.getByRole('button', { name: '重启' }) as HTMLButtonElement).disabled).toBe(false)
     await waitFor(() => { expect(actions.skillContent).toHaveBeenCalledWith('Review') })
-    expect(await screen.findByText((_, element) => element?.tagName === 'PRE' && element.textContent?.includes('# x') === true)).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'x' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '原文' }))
+    expect(screen.getByText((_, element) => element?.tagName === 'PRE' && element.textContent?.includes('# x') === true)).toBeTruthy()
+  })
+
+  it('reads a skill definition as prose and keeps the file path copyable', async () => {
+    const actions = store()
+    actions.skillContent = vi.fn(async () => ({
+      name: 'ask-matt',
+      description: 'Ask which skill fits',
+      markdown: [
+        '---',
+        'name: ask-matt',
+        'description: Ask which skill fits',
+        'disable-model-invocation: true',
+        'license: Apache-2.0',
+        '---',
+        '',
+        '# Ask Matt',
+        '',
+        'A **flow** is a path.',
+        '',
+      ].join('\n'),
+      truncated: false,
+      path: '/Users/soso/.agents/skills/ask-matt/SKILL.md',
+    }))
+    const skill = item({
+      key: 'skill:ask-matt', kind: 'skill', name: 'ask-matt', description: 'Ask which skill fits',
+      status: 'enabled', tools: [], target: '/Users/soso/.agents/skills/ask-matt/SKILL.md',
+      skill: { modelInvocable: false, userInvocable: true, source: 'user-dsh' },
+      managed: { canEdit: false, canToggle: true, canRestart: true, canRemove: true },
+    })
+    render(<Drawer state={state({
+      snapshot: snapshot([skill]),
+      selectedKey: skill.key,
+      drawerOpen: true,
+      drawerTab: 'config',
+    })} store={actions} />)
+
+    expect(await screen.findByText('Ask which skill fits')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Ask Matt' })).toBeTruthy()
+    expect(screen.getByText('flow').tagName).toBe('STRONG')
+    expect(screen.getByText('模型不可调用')).toBeTruthy()
+    expect(screen.getByText('Apache-2.0')).toBeTruthy()
+    expect(screen.getByText('SKILL.md')).toBeTruthy()
+    expect(screen.queryByText(/\*\*flow\*\*/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '复制路径' }))
+    await waitFor(() => { expect(actions.toast).toHaveBeenCalled() })
+    fireEvent.click(screen.getByRole('button', { name: '原文' }))
+    expect(screen.getByText((_, element) => element?.tagName === 'PRE' && element.textContent?.includes('disable-model-invocation: true') === true)).toBeTruthy()
   })
 })
 

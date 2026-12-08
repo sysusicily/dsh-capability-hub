@@ -3,6 +3,11 @@
  * contribute, and `mcpManager.config.servers` entries into one view, and owns
  * every write to them.
  *
+ * DSH 0.2.3 writes one Loader row per server (`insert` / `editRow` / `remove`).
+ * Official 0.2.2-rc.5 has none of those methods: a server is a key of the
+ * `mcp-manager` row's `servers` dictionary, edited through `configEditor.edit`.
+ * The adapter picks the path the running host actually implements.
+ *
  * The adapter never lets a plaintext secret reach the Client. Reading masks or
  * replaces secrets with `${credential:REF}` placeholders; writing stores new
  * plaintext in `ctx.credentials` when it is mounted and refuses the write when
@@ -29,8 +34,11 @@ import type { ActivityLog } from './activity.js'
 import type { SerialQueue } from './util.js'
 import type { UndoRegistry } from './undo.js'
 
-/** The module a server row instantiates. */
+/** The module a server row instantiates. Present from DSH 0.2.3. */
 export const MCP_ROW_MODULE = '@deepseek-ai/dsh-mcp-manager/server'
+
+/** The manager row whose `servers` dictionary holds entries on DSH 0.2.2. */
+const MCP_MANAGER_MODULE = '@deepseek-ai/dsh-mcp-manager'
 
 /** Row ids this plugin creates carry this prefix; used to keep a switched-off row editable. */
 const OWN_ROW_PREFIX = 'ch-mcp-'
@@ -91,13 +99,15 @@ interface RowRecord {
   failed: boolean
   diagnostic?: string
   entryId?: string
+  /** This server is a key of the manager `servers` map, not its own Loader row. */
+  dictionary?: boolean
 }
 
 /** How one server is owned, which decides what the page may do with it. */
 type Ownership = 'inserted' | 'profile' | 'manager'
 
 /** The fields `buildItem` needs from a row, whether it came from the Loader or the manager config. */
-type ItemSource = Pick<RowRecord, 'serverName' | 'config' | 'failed' | 'diagnostic' | 'entryId' | 'id'>
+type ItemSource = Pick<RowRecord, 'serverName' | 'config' | 'failed' | 'diagnostic' | 'entryId' | 'id' | 'dictionary'>
 
 const SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/
 
@@ -220,6 +230,83 @@ export class DshMcpAdapter {
       return this.manager.config.servers.get()
     } catch {
       return {}
+    }
+  }
+
+  /**
+   * Whether this host can persist one Loader row per server.
+   * Official 0.2.2-rc.5 only has `edit` on the manager row.
+   */
+  private usesServerRows(): boolean {
+    const editor = this.ctx.configEditor as Partial<Pick<Context['configEditor'], 'insert' | 'editRow' | 'remove'>>
+    return typeof editor.insert === 'function'
+      && typeof editor.editRow === 'function'
+      && typeof editor.remove === 'function'
+  }
+
+  /** The mcp-manager Loader row, preferring the bundle id `mcp-manager`. */
+  private managerEntry(): Entry | undefined {
+    let entries: Entry[]
+    try {
+      entries = this.ctx.configEditor.entries()
+    } catch {
+      entries = [...this.ctx.loader.entries()]
+    }
+    const matches = entries.filter(entry => entry.options.name === MCP_MANAGER_MODULE)
+    return matches.find(entry => entry.options.id === 'mcp-manager') ?? matches[0]
+  }
+
+  /**
+   * Servers the profile patch writes onto the manager row.
+   * Keys here are the ones this page may edit on a 0.2.2 host.
+   */
+  private overrideServers(): Record<string, RowConfig> {
+    try {
+      const row = this.ctx.configEditor.configuration()
+        .find(item => item.entry.options.name === MCP_MANAGER_MODULE)
+      return serversRecord(row?.override?.servers)
+    } catch {
+      return {}
+    }
+  }
+
+  /**
+   * Replace the manager row's `servers` map and reconcile it.
+   * @param change - derive the next map from the current one.
+   */
+  private async editServers(
+    change: (servers: Record<string, RowConfig>) => Record<string, RowConfig>,
+  ): Promise<void> {
+    const entry = this.managerEntry()
+    if (entry === undefined) {
+      throw hubError('capability-hub/io-failed', '未找到 MCP 管理器配置行，无法写入服务', {
+        path: 'mcp-manager',
+        message: 'configEditor 中没有 @deepseek-ai/dsh-mcp-manager',
+      })
+    }
+    await this.ctx.configEditor.edit(entry, (current) => ({
+      ...current,
+      servers: change(serversRecord(current.servers)),
+    }))
+  }
+
+  /** One profile-owned dictionary server, shaped like a row record. */
+  private dictionaryRow(name: string): RowRecord | undefined {
+    if (this.usesServerRows()) return undefined
+    const owned = this.overrideServers()
+    if (!Object.hasOwn(owned, name)) return undefined
+    const entry = this.managerEntry()
+    if (entry === undefined) return undefined
+    const config = owned[name] ?? {}
+    return {
+      entry,
+      id: entry.options.id,
+      config: { ...config, serverName: name },
+      serverName: name,
+      inserted: true,
+      enabled: config.enabled !== false,
+      failed: false,
+      dictionary: true,
     }
   }
 
@@ -379,13 +466,14 @@ export class DshMcpAdapter {
   /** Decide what the page may do with one item. */
   private managedInfo(record: ItemSource, ownership: Ownership): CapabilityItem['managed'] {
     if (ownership === 'inserted') {
+      const addressable = record.dictionary === true || record.entryId !== undefined
       return {
-        ...(record.id.length === 0 ? {} : { rowId: record.id }),
+        ...(record.dictionary === true || record.id.length === 0 ? {} : { rowId: record.id }),
         ...(record.entryId === undefined ? {} : { entryId: record.entryId }),
         serverName: record.serverName,
         canEdit: true,
-        canToggle: record.entryId !== undefined,
-        canRestart: record.entryId !== undefined,
+        canToggle: addressable,
+        canRestart: addressable,
         canRemove: true,
       }
     }
@@ -434,9 +522,30 @@ export class DshMcpAdapter {
     }
     const items: CapabilityItem[] = []
     const seen = new Set<string>()
-    for (const record of await this.rows()) {
-      seen.add(record.serverName)
-      items.push(await this.itemForRow(record, views))
+    if (!this.usesServerRows()) {
+      const owned = this.overrideServers()
+      const resolved = this.managerServers()
+      for (const name of Object.keys(owned)) {
+        seen.add(name)
+        const config = { ...resolved[name], ...owned[name], serverName: name }
+        items.push(await this.buildItem({
+          record: {
+            serverName: name,
+            config,
+            failed: false,
+            id: '',
+            dictionary: true,
+          },
+          ownership: 'inserted',
+          view: views.get(name),
+          disabled: config.enabled === false,
+        }))
+      }
+    } else {
+      for (const record of await this.rows()) {
+        seen.add(record.serverName)
+        items.push(await this.itemForRow(record, views))
+      }
     }
     for (const [name, config] of Object.entries(this.managerServers())) {
       if (seen.has(name)) continue
@@ -453,6 +562,9 @@ export class DshMcpAdapter {
   private async knownNames(): Promise<Set<string>> {
     const names = new Set<string>()
     for (const record of await this.rows()) names.add(record.serverName)
+    if (!this.usesServerRows()) {
+      for (const name of Object.keys(this.overrideServers())) names.add(name)
+    }
     for (const name of Object.keys(this.managerServers())) names.add(name)
     for (const view of this.manager.list()) names.add(view.name)
     return names
@@ -474,7 +586,7 @@ export class DshMcpAdapter {
   /** Find the row record for one server name. */
   private async rowFor(name: string): Promise<RowRecord | undefined> {
     const records = await this.rows()
-    return records.find(record => record.serverName === name)
+    return records.find(record => record.serverName === name) ?? this.dictionaryRow(name)
   }
 
   /** Find one row by server name or throw. */
@@ -516,6 +628,95 @@ export class DshMcpAdapter {
     if (draft.toolCallTimeoutMs !== undefined) config.toolCallTimeoutMs = draft.toolCallTimeoutMs
     if (draft.startupTimeoutMs !== undefined) config.startupTimeoutMs = draft.startupTimeoutMs
     return config
+  }
+
+  /** Persist one server as its own Loader row. */
+  private async insertRow(name: string, config: Record<string, unknown>): Promise<string> {
+    const patchId = rowIdFor(name, this.takenRowIds())
+    await this.ctx.configEditor.insert({ id: patchId, name: MCP_ROW_MODULE, config })
+    return this.undo.register(async () => {
+      const row = await this.rowFor(name)
+      if (row !== undefined && row.dictionary !== true) await this.ctx.configEditor.remove(row.entry)
+    })
+  }
+
+  /** Persist one server as a key of the manager `servers` map. */
+  private async insertDictionary(name: string, config: Record<string, unknown>): Promise<string> {
+    const stored = dictionaryPayload(config)
+    await this.editServers(servers => ({ ...servers, [name]: stored }))
+    return this.undo.register(async () => {
+      await this.editServers((servers) => {
+        const next = { ...servers }
+        delete next[name]
+        return next
+      })
+    })
+  }
+
+  /** Replace one server row's config. */
+  private async updateRow(name: string, config: Record<string, unknown>, previous: RowConfig): Promise<string> {
+    const row = await this.rowFor(name)
+    if (row === undefined || row.dictionary === true) {
+      throw hubError('capability-hub/not-found', `未找到 MCP 服务「${name}」`, { key: capabilityKey('mcp', name) })
+    }
+    await this.ctx.configEditor.editRow(row.entry, () => config)
+    return this.undo.register(async () => {
+      const current = await this.rowFor(name)
+      if (current === undefined || current.dictionary === true) return
+      await this.ctx.configEditor.editRow(current.entry, () => previous)
+    })
+  }
+
+  /** Replace one dictionary entry, keeping its previous `enabled` flag. */
+  private async updateDictionary(name: string, config: Record<string, unknown>, previous: RowConfig): Promise<string> {
+    const enabled = typeof previous.enabled === 'boolean' ? previous.enabled : undefined
+    const stored = dictionaryPayload(config, enabled)
+    const prior = dictionaryPayload(previous, enabled)
+    await this.editServers(servers => ({ ...servers, [name]: stored }))
+    return this.undo.register(async () => {
+      await this.editServers(servers => ({ ...servers, [name]: prior }))
+    })
+  }
+
+  /** Delete one server row. */
+  private async removeRow(row: RowRecord): Promise<string> {
+    const config = row.config
+    const id = row.id
+    await this.ctx.configEditor.remove(row.entry)
+    return this.undo.register(async () => {
+      await this.ctx.configEditor.insert({ id, name: MCP_ROW_MODULE, config })
+    })
+  }
+
+  /** Delete one dictionary entry. */
+  private async removeDictionary(name: string, config: RowConfig): Promise<string> {
+    const enabled = typeof config.enabled === 'boolean' ? config.enabled : undefined
+    const prior = dictionaryPayload(config, enabled)
+    await this.editServers((servers) => {
+      const next = { ...servers }
+      delete next[name]
+      return next
+    })
+    return this.undo.register(async () => {
+      await this.editServers(servers => ({ ...servers, [name]: prior }))
+    })
+  }
+
+  /** Flip `enabled` on one dictionary entry. The manager restarts that server on its own. */
+  private async setDictionaryEnabled(name: string, enabled: boolean, row: RowRecord): Promise<MutationResult> {
+    const wasEnabled = row.config.enabled !== false
+    await this.editServers(servers => ({
+      ...servers,
+      [name]: { ...(servers[name] ?? dictionaryPayload(row.config)), enabled },
+    }))
+    const undoToken = this.undo.register(async () => {
+      await this.editServers(servers => ({
+        ...servers,
+        [name]: { ...(servers[name] ?? {}), enabled: wasEnabled },
+      }))
+    })
+    this.activity.append('toggle', `${enabled ? '启用' : '停用'} MCP 服务「${name}」`, true)
+    return { ok: true, application: 'applied', undoToken }
   }
 
   /**
@@ -574,12 +775,9 @@ export class DshMcpAdapter {
         throw hubError('capability-hub/conflict', `MCP 服务「${draft.name}」已存在`, { key: capabilityKey('mcp', draft.name) })
       }
       const config = await this.secretize(draft.name, this.configFromDraft(draft, draft.name))
-      const patchId = rowIdFor(draft.name, this.takenRowIds())
-      await this.ctx.configEditor.insert({ id: patchId, name: MCP_ROW_MODULE, config })
-      const undoToken = this.undo.register(async () => {
-        const row = await this.rowFor(draft.name)
-        if (row !== undefined) await this.ctx.configEditor.remove(row.entry)
-      })
+      const undoToken = this.usesServerRows()
+        ? await this.insertRow(draft.name, config)
+        : await this.insertDictionary(draft.name, config)
       this.activity.append('install', `安装 MCP 服务「${draft.name}」`, true)
       return { items: [{ key: capabilityKey('mcp', draft.name), name: draft.name, ok: true }], undoToken }
     })
@@ -602,12 +800,9 @@ export class DshMcpAdapter {
       const previous = row.config
       const restored = restoreMasks(this.configFromDraft(draft, name), previous)
       const config = await this.secretize(name, restored)
-      await this.ctx.configEditor.editRow(row.entry, () => config)
-      const undoToken = this.undo.register(async () => {
-        const current = await this.rowFor(name)
-        if (current === undefined) return
-        await this.ctx.configEditor.editRow(current.entry, () => previous)
-      })
+      const undoToken = row.dictionary === true
+        ? await this.updateDictionary(name, config, previous)
+        : await this.updateRow(name, config, previous)
       this.activity.append('update', `更新 MCP 服务「${name}」`, true)
       return { ok: true, message: `已保存「${name}」`, undoToken }
     })
@@ -622,12 +817,9 @@ export class DshMcpAdapter {
     return this.queue.run(async () => {
       const row = await this.requireRow(name)
       this.requireInserted(row)
-      const config = row.config
-      const id = row.id
-      await this.ctx.configEditor.remove(row.entry)
-      const undoToken = this.undo.register(async () => {
-        await this.ctx.configEditor.insert({ id, name: MCP_ROW_MODULE, config })
-      })
+      const undoToken = row.dictionary === true
+        ? await this.removeDictionary(name, row.config)
+        : await this.removeRow(row)
       this.activity.append('remove', `移除 MCP 服务「${name}」`, true)
       return { ok: true, message: `已移除「${name}」，可在 5 秒内撤销`, undoToken }
     })
@@ -642,6 +834,7 @@ export class DshMcpAdapter {
   async setEnabled(name: string, enabled: boolean): Promise<MutationResult> {
     return this.queue.run(async () => {
       const row = await this.requireRow(name)
+      if (row.dictionary === true) return this.setDictionaryEnabled(name, enabled, row)
       if (row.entryId === undefined) {
         throw hubError('capability-hub/read-only', `MCP 服务「${name}」的插件行不可寻址，无法切换启停`, {
           key: capabilityKey('mcp', name),
@@ -682,7 +875,7 @@ export class DshMcpAdapter {
   async restart(name: string): Promise<MutationResult> {
     return this.queue.run(async () => {
       const row = await this.requireRow(name)
-      if (row.entryId === undefined) {
+      if (row.entryId === undefined && row.dictionary !== true) {
         throw hubError('capability-hub/read-only', `MCP 服务「${name}」的插件行不可寻址，无法重启`, {
           key: capabilityKey('mcp', name),
           reason: 'unaddressable',
@@ -788,6 +981,30 @@ export class DshMcpAdapter {
   dispose(): void {
     this.credentialDrafts.clear()
   }
+}
+
+/** Copy a `servers` map, dropping anything that is not one server object. */
+function serversRecord(value: unknown): Record<string, RowConfig> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return {}
+  const output: Record<string, RowConfig> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) output[key] = { ...(entry as RowConfig) }
+  }
+  return output
+}
+
+/**
+ * A dictionary entry has no `serverName` (the key is the name) and keeps
+ * `enabled` only when the caller still wants that flag.
+ */
+function dictionaryPayload(config: Record<string, unknown>, enabled?: boolean): RowConfig {
+  const payload: RowConfig = {}
+  for (const [key, value] of Object.entries(config)) {
+    if (key === 'serverName' || key === 'enabled') continue
+    payload[key] = value
+  }
+  if (enabled !== undefined) payload.enabled = enabled
+  return payload
 }
 
 /** Export for tests: the value at a redaction path. */

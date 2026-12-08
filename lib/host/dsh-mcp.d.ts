@@ -3,6 +3,11 @@
  * contribute, and `mcpManager.config.servers` entries into one view, and owns
  * every write to them.
  *
+ * DSH 0.2.3 writes one Loader row per server (`insert` / `editRow` / `remove`).
+ * Official 0.2.2-rc.5 has none of those methods: a server is a key of the
+ * `mcp-manager` row's `servers` dictionary, edited through `configEditor.edit`.
+ * The adapter picks the path the running host actually implements.
+ *
  * The adapter never lets a plaintext secret reach the Client. Reading masks or
  * replaces secrets with `${credential:REF}` placeholders; writing stores new
  * plaintext in `ctx.credentials` when it is mounted and refuses the write when
@@ -14,7 +19,7 @@ import { InputError } from '../shared/parse.js';
 import type { ActivityLog } from './activity.js';
 import type { SerialQueue } from './util.js';
 import type { UndoRegistry } from './undo.js';
-/** The module a server row instantiates. */
+/** The module a server row instantiates. Present from DSH 0.2.3. */
 export declare const MCP_ROW_MODULE = "@deepseek-ai/dsh-mcp-manager/server";
 interface AdapterDeps {
     ctx: Context;
@@ -39,6 +44,25 @@ export declare class DshMcpAdapter {
     get credentialsAvailable(): boolean;
     /** The manager's inherited `servers` entries. */
     private managerServers;
+    /**
+     * Whether this host can persist one Loader row per server.
+     * Official 0.2.2-rc.5 only has `edit` on the manager row.
+     */
+    private usesServerRows;
+    /** The mcp-manager Loader row, preferring the bundle id `mcp-manager`. */
+    private managerEntry;
+    /**
+     * Servers the profile patch writes onto the manager row.
+     * Keys here are the ones this page may edit on a 0.2.2 host.
+     */
+    private overrideServers;
+    /**
+     * Replace the manager row's `servers` map and reconcile it.
+     * @param change - derive the next map from the current one.
+     */
+    private editServers;
+    /** One profile-owned dictionary server, shaped like a row record. */
+    private dictionaryRow;
     /** Loader entries whose module is the MCP server row, one per row id. */
     private rowEntries;
     /** Plugin inventory, used to find entry ids and effective enablement. */
@@ -84,6 +108,20 @@ export declare class DshMcpAdapter {
     private requireInserted;
     /** Build the row config a draft describes. */
     private configFromDraft;
+    /** Persist one server as its own Loader row. */
+    private insertRow;
+    /** Persist one server as a key of the manager `servers` map. */
+    private insertDictionary;
+    /** Replace one server row's config. */
+    private updateRow;
+    /** Replace one dictionary entry, keeping its previous `enabled` flag. */
+    private updateDictionary;
+    /** Delete one server row. */
+    private removeRow;
+    /** Delete one dictionary entry. */
+    private removeDictionary;
+    /** Flip `enabled` on one dictionary entry. The manager restarts that server on its own. */
+    private setDictionaryEnabled;
     /**
      * Move plaintext secrets into the credentials store and leave placeholders.
      * A placeholder copied from a draft is written from the Host-side plaintext

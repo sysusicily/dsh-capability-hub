@@ -6,7 +6,7 @@
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CapabilityHubPage } from '../src/shell/App.js'
+import { CapabilityHubPage, fittedDrawerWidth } from '../src/shell/App.js'
 import type { HubApi } from '../src/shell/api.js'
 import type { AgentView, CapabilityItem, HubSnapshot } from '../src/shared/types.js'
 
@@ -69,6 +69,15 @@ function fakeApi(value: HubSnapshot): HubApi {
     refresh: async () => {},
   } as unknown as HubApi
 }
+
+describe('fittedDrawerWidth', () => {
+  it('grows the panel up to the main column and keeps the 468px floor', () => {
+    expect(fittedDrawerWidth(1736, 2800)).toBe(1040)
+    expect(fittedDrawerWidth(1956, 2800)).toBe(820)
+    expect(fittedDrawerWidth(1736, 1920)).toBe(468)
+    expect(fittedDrawerWidth(0, 2800)).toBe(468)
+  })
+})
 
 describe('CapabilityHubPage', () => {
   /** Mount the page and switch to the MCP tab, since Skill is the default tab. */

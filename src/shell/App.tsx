@@ -19,6 +19,23 @@ import { Portal, type ChSize } from './components/Portal.js'
 import { Sidebar } from './components/Sidebar.js'
 import { Toolbar } from './components/Toolbar.js'
 
+/** Floor for the detail drawer. Wider panes raise this so the panel meets the main column. */
+const DRAWER_MIN_PX = 468
+/** Space left between the main column's right edge and the drawer. */
+const DRAWER_GAP_PX = 24
+
+/**
+ * Drawer width that absorbs the empty band to the right of the main column.
+ * Below the floor the drawer stays put and overlays the column, as on a normal window.
+ * @param contentRight - main column's right edge, in viewport pixels.
+ * @param viewportWidth - layout viewport width.
+ * @returns the drawer width in pixels.
+ */
+export function fittedDrawerWidth(contentRight: number, viewportWidth: number): number {
+  if (contentRight <= 0 || viewportWidth <= 0) return DRAWER_MIN_PX
+  return Math.max(DRAWER_MIN_PX, Math.round(viewportWidth - contentRight - DRAWER_GAP_PX))
+}
+
 /** mac key hint for the search box. */
 function keyHint(): string {
   if (typeof navigator === 'undefined') return '⌘ K'
@@ -88,6 +105,7 @@ export function CapabilityHubPage({ api }: { api: HubApi }): ReactNode {
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState)
   const root = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState<ChSize>('wide')
+  const [drawerWidth, setDrawerWidth] = useState(DRAWER_MIN_PX)
   const [hint] = useState(keyHint)
 
   useEffect(() => {
@@ -101,16 +119,27 @@ export function CapabilityHubPage({ api }: { api: HubApi }): ReactNode {
     if (node === null) return
     const measure = (): void => {
       const width = node.getBoundingClientRect().width
-      setSize(width <= 520 ? 'small' : width <= 860 ? 'narrow' : width <= 1180 ? 'medium' : 'wide')
+      const next: ChSize = width <= 520 ? 'small' : width <= 860 ? 'narrow' : width <= 1180 ? 'medium' : 'wide'
+      setSize(next)
+      if (next === 'narrow' || next === 'small') {
+        setDrawerWidth(DRAWER_MIN_PX)
+        return
+      }
+      const main = node.querySelector('.ch-main')
+      const contentRight = main instanceof HTMLElement ? main.getBoundingClientRect().right : 0
+      setDrawerWidth(fittedDrawerWidth(contentRight, window.innerWidth))
     }
     measure()
+    window.addEventListener('resize', measure)
     if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', measure)
       return () => window.removeEventListener('resize', measure)
     }
     const observer = new ResizeObserver(measure)
     observer.observe(node)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
   }, [])
 
   useEffect(() => {
@@ -247,7 +276,7 @@ export function CapabilityHubPage({ api }: { api: HubApi }): ReactNode {
 
       <Portal size={size}>
         <Scrim state={state} store={store} />
-        <Drawer state={state} store={store} />
+        <Drawer state={state} store={store} width={drawerWidth} />
         <DialogHost state={state} store={store} />
         <Toasts state={state} store={store} />
       </Portal>
