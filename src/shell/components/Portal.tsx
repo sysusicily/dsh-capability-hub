@@ -1,7 +1,7 @@
 /**
  * Overlay portal. Drawer, dialogs and toasts live on `document.body` so a host
  * pane's overflow or transform cannot clip them; the wrapper still carries
- * `.dsh-capability-hub` so the scoped variables and prefix rules apply.
+ * `.dsh-skill-mcp-hub` so the scoped variables and prefix rules apply.
  */
 import { useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -18,7 +18,7 @@ export function Portal({ size, children }: { size: ChSize; children: ReactNode }
   const [target] = useState<HTMLDivElement | null>(() => {
     if (typeof document === 'undefined') return null
     const element = document.createElement('div')
-    element.className = 'dsh-capability-hub ch-layer'
+    element.className = 'dsh-skill-mcp-hub ch-layer'
     element.dataset.chSize = 'wide'
     return element
   })

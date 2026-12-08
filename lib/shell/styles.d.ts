@@ -1,5 +1,5 @@
 /**
- * The prototype's stylesheet, mechanically scoped to `.dsh-capability-hub` and
+ * The prototype's stylesheet, mechanically scoped to `.dsh-skill-mcp-hub` and
  * prefixed with `ch-` / `--ch-`. Keeping it as one injected string means the
  * page looks identical in the browser host and the Desktop Electron shell, and
  * the host theme cannot leak into it.

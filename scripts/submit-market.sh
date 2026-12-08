@@ -21,7 +21,7 @@ set -euo pipefail
 
 # --- 默认值（改这里，或用环境变量 / 命令行参数覆盖） -----------------------
 OWNER="${PLUGIN_OWNER:-sysusicily}"
-REPO="${PLUGIN_REPO:-dsh-capability-hub}"
+REPO="${PLUGIN_REPO:-dsh-skill-mcp-hub}"
 UPSTREAM="${UPSTREAM:-awesome-dsh-plugin/awesome-dsh-plugin}"
 CATEGORY="${CATEGORY:-tools}"
 ICON="${ICON:-}"

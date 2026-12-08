@@ -682,18 +682,18 @@ function IntegrationDialog({ state, store }: { state: HubState; store: HubStore 
     <>
       <div className="ch-modal-head">
         <h2>集成说明</h2>
-        <p>这是 dsh-capability-hub bundle 的整页面板，配置读写由 Host 端完成。</p>
+        <p>这是 dsh-skill-mcp-hub bundle 的整页面板，配置读写由 Host 端完成。</p>
       </div>
       <div className="ch-modal-body">
         <div className="ch-doc">
           <h3>挂载点</h3>
           <p>
             作为 bundle 插入当前 profile，在左侧栏注册图标，并在 <code>main</code> 的
-            {' '}<code>dsh-capability-hub</code> key 下渲染整页；不依赖当前会话。
+            {' '}<code>dsh-skill-mcp-hub</code> key 下渲染整页；不依赖当前会话。
           </p>
           <pre className="ch-code">{`- insert:
-    - id: dsh-capability-hub
-      name: dsh-capability-hub`}</pre>
+    - id: dsh-skill-mcp-hub
+      name: dsh-skill-mcp-hub`}</pre>
           <h3>数据流</h3>
           <ul>
             <li>

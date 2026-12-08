@@ -258,7 +258,7 @@ export class HubStore {
   focusSearch(): void {
     const input = typeof document === 'undefined'
       ? null
-      : document.querySelector<HTMLInputElement>('.dsh-capability-hub [data-ch-search]')
+      : document.querySelector<HTMLInputElement>('.dsh-skill-mcp-hub [data-ch-search]')
     input?.focus()
     input?.select()
   }

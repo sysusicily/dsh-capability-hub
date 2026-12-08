@@ -1,3 +1,3 @@
 - insert:
-    - id: dsh-capability-hub
-      name: '@sysusicily/dsh-capability-hub'
+    - id: dsh-skill-mcp-hub
+      name: '@sysusicily/dsh-skill-mcp-hub'

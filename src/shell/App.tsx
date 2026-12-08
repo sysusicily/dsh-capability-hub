@@ -163,7 +163,7 @@ export function CapabilityHubPage({ api }: { api: HubApi }): ReactNode {
   const warnings = snapshot?.warnings ?? []
 
   return (
-    <div className="dsh-capability-hub" ref={root} data-ch-size={size}>
+    <div className="dsh-skill-mcp-hub" ref={root} data-ch-size={size}>
       <div className="ch-app">
         <Sidebar state={state} store={store} />
         <main className="ch-main">

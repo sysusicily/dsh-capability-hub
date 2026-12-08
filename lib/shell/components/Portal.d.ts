@@ -1,7 +1,7 @@
 /**
  * Overlay portal. Drawer, dialogs and toasts live on `document.body` so a host
  * pane's overflow or transform cannot clip them; the wrapper still carries
- * `.dsh-capability-hub` so the scoped variables and prefix rules apply.
+ * `.dsh-skill-mcp-hub` so the scoped variables and prefix rules apply.
  */
 import { type ReactNode } from 'react';
 /** Container-width bucket shared with the page root. */

@@ -25,41 +25,41 @@ function codec(typeSymbol: string, parse: (value: unknown) => unknown): TypertCo
 }
 
 const stringCodec = codec('string', (value) => {
-  if (typeof value !== 'string') throw new Error('dsh-capability-hub: remote argument must be a string')
+  if (typeof value !== 'string') throw new Error('dsh-skill-mcp-hub: remote argument must be a string')
   return value
 })
 
 const booleanCodec = codec('boolean', (value) => {
-  if (typeof value !== 'boolean') throw new Error('dsh-capability-hub: remote argument must be a boolean')
+  if (typeof value !== 'boolean') throw new Error('dsh-skill-mcp-hub: remote argument must be a boolean')
   return value
 })
 
 const numberListCodec = codec('number[]', (value) => {
   if (!Array.isArray(value) || value.some(entry => typeof entry !== 'number')) {
-    throw new Error('dsh-capability-hub: remote argument must be a number array')
+    throw new Error('dsh-skill-mcp-hub: remote argument must be a number array')
   }
   return value
 })
 
 const stringListCodec = codec('string[]', (value) => {
   if (!Array.isArray(value) || value.some(entry => typeof entry !== 'string')) {
-    throw new Error('dsh-capability-hub: remote argument must be a string array')
+    throw new Error('dsh-skill-mcp-hub: remote argument must be a string array')
   }
   return value
 })
 
 const jsonCodec = codec('json', value => value)
 
-const snapshotCodec = codec('dsh-capability-hub#HubSnapshot', value => value)
-const parsedPreviewCodec = codec('dsh-capability-hub#ParsedMcpPreview', value => value)
-const installResultCodec = codec('dsh-capability-hub#InstallResult', value => value)
-const mutationResultCodec = codec('dsh-capability-hub#MutationResult', value => value)
-const probeViewCodec = codec('dsh-capability-hub#ProbeView', value => value)
-const mcpDraftCodec = codec('dsh-capability-hub#McpEditDraft', value => value)
-const skillContentCodec = codec('dsh-capability-hub#SkillContentView', value => value)
-const catalogCodec = codec('dsh-capability-hub#CatalogItem[]', value => value)
-const bulkResultCodec = codec('dsh-capability-hub#BulkImportResult', value => value)
-const undoResultCodec = codec('dsh-capability-hub#UndoResult', value => value)
+const snapshotCodec = codec('dsh-skill-mcp-hub#HubSnapshot', value => value)
+const parsedPreviewCodec = codec('dsh-skill-mcp-hub#ParsedMcpPreview', value => value)
+const installResultCodec = codec('dsh-skill-mcp-hub#InstallResult', value => value)
+const mutationResultCodec = codec('dsh-skill-mcp-hub#MutationResult', value => value)
+const probeViewCodec = codec('dsh-skill-mcp-hub#ProbeView', value => value)
+const mcpDraftCodec = codec('dsh-skill-mcp-hub#McpEditDraft', value => value)
+const skillContentCodec = codec('dsh-skill-mcp-hub#SkillContentView', value => value)
+const catalogCodec = codec('dsh-skill-mcp-hub#CatalogItem[]', value => value)
+const bulkResultCodec = codec('dsh-skill-mcp-hub#BulkImportResult', value => value)
+const undoResultCodec = codec('dsh-skill-mcp-hub#UndoResult', value => value)
 const voidCodec = codec('void', value => value)
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -104,7 +104,7 @@ function endpoint(
   mode?: 'stream',
 ): InvocationDescriptor {
   return {
-    id: `dsh-capability-hub#capabilityHub/${method}`,
+    id: `dsh-skill-mcp-hub#capabilityHub/${method}`,
     service: 'capabilityHub',
     namespace: 'capabilityHub',
     method,
@@ -118,7 +118,7 @@ function endpoint(
 
 /** Mount this before reading `ctx.remote.capabilityHub`. Nothing else publishes the namespace. */
 export const capabilityHubRemote: TypertRemoteContribution = {
-  package: 'dsh-capability-hub',
+  package: 'dsh-skill-mcp-hub',
   descriptors: [
     endpoint('snapshot', [], snapshotCodec),
     endpoint('watch', [], snapshotCodec, 'stream'),
