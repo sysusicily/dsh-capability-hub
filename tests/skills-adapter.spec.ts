@@ -299,6 +299,36 @@ describe('DshSkillsAdapter', () => {
     expect(listed.warnings.some(warning => warning.includes('Agent preset 层'))).toBe(true)
   })
 
+  it('folds preset-layer warnings for several skills into one sentence', async () => {
+    const state = harness(dshHome)
+    for (const name of ['chao-go-perf', 'chao-go-sync']) {
+      state.extras.push({
+        name,
+        description: name,
+        path: join(state.root, name, 'SKILL.md'),
+        source: 'custom',
+        invocation: { modelInvocable: false, userInvocable: false },
+      })
+      state.extras[state.extras.length - 1] = { ...state.extras[state.extras.length - 1]!, provider: MASK_PROVIDER } as ExtraSkill
+    }
+    state.presets.push({
+      id: 'standard',
+      skills: state.extras.map(skill => ({ ...skill, source: 'user-dsh', invocation: { modelInvocable: true, userInvocable: true } })),
+    })
+    await mkdir(join(dshHome, 'capability-hub'), { recursive: true })
+    await write(join(dshHome, 'capability-hub', 'disabled.json'), JSON.stringify({
+      version: 1,
+      skills: state.extras.map(skill => ({
+        name: skill.name, path: skill.path, source: 'user-dsh', description: skill.description, disabledAt: 1,
+      })),
+    }))
+
+    const listed = await state.adapter.list()
+    expect(listed.warnings.filter(warning => warning.includes('Agent preset 层'))).toEqual([
+      'Skill「chao-go-perf」、「chao-go-sync」已停用，但 Agent preset 层仍发布同名 Skill，Agent 内依然可见。',
+    ])
+  })
+
   it('disables by manifest and enables by clearing it, with undo', async () => {
     const state = harness(dshHome)
     await write(join(state.root, 'alpha', 'SKILL.md'), skillMarkdown('alpha'))

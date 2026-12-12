@@ -32,6 +32,13 @@ import type { UndoRegistry } from './undo.js'
 /** Name of the directory under `$DSH_HOME`. */
 export const SKILLS_DIR = 'skills'
 
+/** One banner sentence for every skill that shares the same reason. */
+function warnOnce(warnings: string[], names: readonly string[], detail: string): void {
+  if (names.length === 0) return
+  const quoted = names.map(name => `「${name}」`).join('、')
+  warnings.push(`Skill${quoted}${detail}`)
+}
+
 /** A skill copied into the user skills root under its frontmatter name. */
 interface InstalledSkill {
   name: string
@@ -378,17 +385,15 @@ export class DshSkillsAdapter {
     }
     const items: CapabilityItem[] = []
     const seen = new Set<string>()
+    const ineffective: string[] = []
+    const stillPublished: string[] = []
     for (const summary of observed.skills) {
       const key = normalizeSkillKey(summary.name)
       seen.add(key)
       const entry = disabled.get(key)
       const masked = summary.provider === MASK_PROVIDER
-      if (entry !== undefined && !masked) {
-        warnings.push(`Skill「${summary.name}」的停用记录没有生效，可重新启用清理。`)
-      }
-      if (masked && observed.unenforced.has(key)) {
-        warnings.push(`Skill「${summary.name}」已停用，但 Agent preset 层仍发布同名 Skill，Agent 内依然可见。`)
-      }
+      if (entry !== undefined && !masked) ineffective.push(summary.name)
+      if (masked && observed.unenforced.has(key)) stillPublished.push(summary.name)
       const path = masked ? entry?.path ?? summary.path : summary.path
       const source = masked ? entry?.source ?? summary.source : summary.source
       items.push(this.itemFor(summary.name, masked ? entry?.description ?? summary.description : summary.description, path, source, {
@@ -399,6 +404,7 @@ export class DshSkillsAdapter {
         userInvocable: summary.invocation.userInvocable,
       }))
     }
+    const missingSource: string[] = []
     for (const entry of disabled.values()) {
       if (seen.has(normalizeSkillKey(entry.name))) continue
       items.push(this.itemFor(entry.name, entry.description, entry.path, entry.source, {
@@ -407,8 +413,11 @@ export class DshSkillsAdapter {
         modelInvocable: false,
         userInvocable: false,
       }))
-      warnings.push(`Skill「${entry.name}」的停用记录指向不存在的来源。`)
+      missingSource.push(entry.name)
     }
+    warnOnce(warnings, ineffective, '的停用记录没有生效，可重新启用清理。')
+    warnOnce(warnings, stillPublished, '已停用，但 Agent preset 层仍发布同名 Skill，Agent 内依然可见。')
+    warnOnce(warnings, missingSource, '的停用记录指向不存在的来源。')
     return { items, warnings }
   }
 

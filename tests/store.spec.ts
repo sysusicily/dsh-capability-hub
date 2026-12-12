@@ -313,6 +313,19 @@ describe('HubStore mutations', () => {
     expect(api.mutations.map(entry => entry[0])).toEqual(['setMcpEnabled', 'refresh'])
   })
 
+  it('shows one toast when the host repeats the same toggle', async () => {
+    const api = fakeApi(snapshot([item('skill:chao-go-sync', 'chao-go-sync')]))
+    const store = await liveStore(api)
+    stores.push(store)
+    api.setSkillEnabled = async (name, enabled) => {
+      api.mutations.push(['setSkillEnabled', name, enabled])
+      return { ok: true, message: `已停用「${name}」`, undoToken: 'undo-skill' }
+    }
+    await store.toggle('skill:chao-go-sync')
+    expect(store.getState().toasts.map(toast => toast.text)).toEqual(['已停用 chao-go-sync'])
+    expect(store.getState().toasts[0]?.undoToken).toBe('undo-skill')
+  })
+
   it('rolls status back when a toggle fails', async () => {
     const api = fakeApi(snapshot([item('mcp:github', 'GitHub')]))
     const store = await liveStore(api)
