@@ -8,16 +8,20 @@ import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import type { BulkImportResult, CatalogItem, HubSnapshot, InstallResult, McpEditDraft, MutationResult, ParsedMcpPreview, ProbeView, SkillContentView, UndoResult } from '../shared/types.js';
 import type { DshMcpAdapter } from './dsh-mcp.js';
 import type { DshSkillsAdapter } from './dsh-skills.js';
+import type { ExternalSkillRemover } from './external-skills.js';
 import type { InstallCoordinator } from './install.js';
 import type { SnapshotBuilder } from './snapshot.js';
 import type { UndoRegistry } from './undo.js';
+import type { TrashBin } from './trash.js';
 interface RemoteDeps {
     ctx: Context;
     builder: SnapshotBuilder;
     mcp: DshMcpAdapter;
     skills: DshSkillsAdapter;
+    externalSkills: ExternalSkillRemover;
     installs: InstallCoordinator;
     undo: UndoRegistry;
+    trash: TrashBin;
 }
 /** Namespace service mounted as `ctx.capabilityHub`. */
 export declare class CapabilityHubRemote extends TypertRemoteService {
@@ -56,20 +60,35 @@ export declare class CapabilityHubRemote extends TypertRemoteService {
     installSkill(input: unknown): Promise<InstallResult>;
     /** Install one skill from an uploaded zip / tar.gz archive. */
     installSkillArchive(input: unknown): Promise<InstallResult>;
-    /** Remove one user-installed skill. */
-    removeSkill(name: string): Promise<MutationResult>;
+    /**
+     * Remove one skill. `dsh` removes the DSH copy unless it is bundled; any
+     * other agent id removes that agent's skill files.
+     *
+     * The parameter is named `agentScope` on purpose. SRC mode treats a
+     * parameter named `agent` as the Agent lookup and rewrites its wire field
+     * to `agentId`, which the page cannot satisfy with a plain agent id.
+     */
+    removeSkill(name: string, agentScope?: string): Promise<MutationResult>;
     /** Mask or unmask one skill. */
     setSkillEnabled(name: string, enabled: boolean): Promise<MutationResult>;
     /** Re-read one skill from disk. */
     restartSkill(name: string): Promise<MutationResult>;
-    /** Read one skill's full definition for the drawer. */
-    getSkillContent(name: string): Promise<SkillContentView>;
+    /**
+     * Read one skill's definition for the drawer.
+     * `dsh` reads the copy under DSH. Any other agent reads the file still in
+     * that agent's skill directory.
+     */
+    getSkillContent(name: string, agent: string): Promise<SkillContentView>;
     /** List the local catalog. */
     listCatalog(): Promise<CatalogItem[]>;
     /** Install catalog entries by name. */
     installCatalog(names: string[]): Promise<BulkImportResult>;
     /** Import external capabilities into DSH. */
     importCapabilities(keys: string[], target: string): Promise<BulkImportResult>;
+    /** Put one recycle-bin item back. */
+    restoreTrash(id: string): Promise<MutationResult>;
+    /** Delete one recycle-bin item permanently. */
+    discardTrash(id: string): Promise<MutationResult>;
     /** Redeem one undo token. */
     undo(token: string): Promise<UndoResult>;
     /** Force the next observation to rebuild and wake every watcher. */

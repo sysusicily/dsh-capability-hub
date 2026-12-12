@@ -14,6 +14,7 @@ function snapshot(revision: string): HubSnapshot {
     agents: [],
     items: [],
     activity: [],
+    trash: [],
     warnings: [],
     bridgeMissingCount: 0,
     credentialsAvailable: false,

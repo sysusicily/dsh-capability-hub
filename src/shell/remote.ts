@@ -79,13 +79,15 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'capabilityHub/getMcpDraft'(name: string): Promise<RemoteResult<McpEditDraft>>
     'capabilityHub/installSkill'(input: unknown): Promise<RemoteResult<InstallResult>>
     'capabilityHub/installSkillArchive'(input: unknown): Promise<RemoteResult<InstallResult>>
-    'capabilityHub/removeSkill'(name: string): Promise<RemoteResult<MutationResult>>
+    'capabilityHub/removeSkill'(name: string, agentScope: string): Promise<RemoteResult<MutationResult>>
     'capabilityHub/setSkillEnabled'(name: string, enabled: boolean): Promise<RemoteResult<MutationResult>>
     'capabilityHub/restartSkill'(name: string): Promise<RemoteResult<MutationResult>>
-    'capabilityHub/getSkillContent'(name: string): Promise<RemoteResult<SkillContentView>>
+    'capabilityHub/getSkillContent'(name: string, agent: string): Promise<RemoteResult<SkillContentView>>
     'capabilityHub/listCatalog'(): Promise<RemoteResult<CatalogItem[]>>
     'capabilityHub/installCatalog'(names: string[]): Promise<RemoteResult<BulkImportResult>>
     'capabilityHub/importCapabilities'(keys: string[], target: string): Promise<RemoteResult<BulkImportResult>>
+    'capabilityHub/restoreTrash'(id: string): Promise<RemoteResult<MutationResult>>
+    'capabilityHub/discardTrash'(id: string): Promise<RemoteResult<MutationResult>>
     'capabilityHub/undo'(token: string): Promise<RemoteResult<UndoResult>>
     'capabilityHub/refresh'(): Promise<RemoteResult<void>>
   }
@@ -142,19 +144,27 @@ export const capabilityHubRemote: TypertRemoteContribution = {
     endpoint('getMcpDraft', [{ name: 'name', source: 'json', codec: stringCodec }], mcpDraftCodec),
     endpoint('installSkill', [{ name: 'input', source: 'json', codec: jsonCodec }], installResultCodec),
     endpoint('installSkillArchive', [{ name: 'input', source: 'json', codec: jsonCodec }], installResultCodec),
-    endpoint('removeSkill', [{ name: 'name', source: 'json', codec: stringCodec }], mutationResultCodec),
+    endpoint('removeSkill', [
+      { name: 'name', source: 'json', codec: stringCodec },
+      { name: 'agentScope', source: 'json', codec: stringCodec },
+    ], mutationResultCodec),
     endpoint('setSkillEnabled', [
       { name: 'name', source: 'json', codec: stringCodec },
       { name: 'enabled', source: 'json', codec: booleanCodec },
     ], mutationResultCodec),
     endpoint('restartSkill', [{ name: 'name', source: 'json', codec: stringCodec }], mutationResultCodec),
-    endpoint('getSkillContent', [{ name: 'name', source: 'json', codec: stringCodec }], skillContentCodec),
+    endpoint('getSkillContent', [
+      { name: 'name', source: 'json', codec: stringCodec },
+      { name: 'agent', source: 'json', codec: stringCodec },
+    ], skillContentCodec),
     endpoint('listCatalog', [], catalogCodec),
     endpoint('installCatalog', [{ name: 'names', source: 'json', codec: stringListCodec }], bulkResultCodec),
     endpoint('importCapabilities', [
       { name: 'keys', source: 'json', codec: stringListCodec },
       { name: 'target', source: 'json', codec: stringCodec },
     ], bulkResultCodec),
+    endpoint('restoreTrash', [{ name: 'id', source: 'json', codec: stringCodec }], mutationResultCodec),
+    endpoint('discardTrash', [{ name: 'id', source: 'json', codec: stringCodec }], mutationResultCodec),
     endpoint('undo', [{ name: 'token', source: 'json', codec: stringCodec }], undoResultCodec),
     endpoint('refresh', [], voidCodec),
   ],

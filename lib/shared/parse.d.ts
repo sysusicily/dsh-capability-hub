@@ -53,6 +53,15 @@ export declare function readNumber(value: unknown, what: string): number | undef
  */
 export declare function parseMcpDraftInput(value: unknown): McpDraftInput;
 /**
+ * Longest skill `description` accepted on an install request.
+ *
+ * MCP blurbs stay short. Skill frontmatter follows the Agent Skills spec (up to
+ * 1024 characters) and real skills often sit near that ceiling, so a 512 cap
+ * rejects an import before any file is copied. The copied `SKILL.md` is the
+ * source of truth; this only bounds the echoed request field.
+ */
+export declare const MAX_SKILL_DESCRIPTION = 4096;
+/**
  * Validate a skill install request.
  * @param value - candidate from the Client.
  * @returns a normalized request.

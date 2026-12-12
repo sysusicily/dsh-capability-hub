@@ -23,13 +23,15 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
         'capabilityHub/getMcpDraft'(name: string): Promise<RemoteResult<McpEditDraft>>;
         'capabilityHub/installSkill'(input: unknown): Promise<RemoteResult<InstallResult>>;
         'capabilityHub/installSkillArchive'(input: unknown): Promise<RemoteResult<InstallResult>>;
-        'capabilityHub/removeSkill'(name: string): Promise<RemoteResult<MutationResult>>;
+        'capabilityHub/removeSkill'(name: string, agentScope: string): Promise<RemoteResult<MutationResult>>;
         'capabilityHub/setSkillEnabled'(name: string, enabled: boolean): Promise<RemoteResult<MutationResult>>;
         'capabilityHub/restartSkill'(name: string): Promise<RemoteResult<MutationResult>>;
-        'capabilityHub/getSkillContent'(name: string): Promise<RemoteResult<SkillContentView>>;
+        'capabilityHub/getSkillContent'(name: string, agent: string): Promise<RemoteResult<SkillContentView>>;
         'capabilityHub/listCatalog'(): Promise<RemoteResult<CatalogItem[]>>;
         'capabilityHub/installCatalog'(names: string[]): Promise<RemoteResult<BulkImportResult>>;
         'capabilityHub/importCapabilities'(keys: string[], target: string): Promise<RemoteResult<BulkImportResult>>;
+        'capabilityHub/restoreTrash'(id: string): Promise<RemoteResult<MutationResult>>;
+        'capabilityHub/discardTrash'(id: string): Promise<RemoteResult<MutationResult>>;
         'capabilityHub/undo'(token: string): Promise<RemoteResult<UndoResult>>;
         'capabilityHub/refresh'(): Promise<RemoteResult<void>>;
     }

@@ -17,7 +17,7 @@ import {
 } from '../src/shared/filter.js'
 import {
   InputError, isAgentId, parseIndices, parseKeys, parseMcpDraftInput, parseSkillArchiveInput,
-  parseSkillInstallInput, parseTarget,
+  MAX_SKILL_DESCRIPTION, parseSkillInstallInput, parseTarget,
 } from '../src/shared/parse.js'
 import type { CapabilityItem, CapabilityStatus } from '../src/shared/types.js'
 
@@ -442,6 +442,15 @@ describe('runtime boundary validators', () => {
     expect(parseSkillInstallInput({
       name: 'my-skill', source: { kind: 'directory', value: '/tmp/x' }, description: 'x',
     })).toEqual({ name: 'my-skill', source: { kind: 'directory', value: '/tmp/x' }, description: 'x' })
+    const longDescription = '用于引入'.repeat(200)
+    expect(longDescription.length).toBeGreaterThan(512)
+    expect(parseSkillInstallInput({
+      name: 'my-skill', source: { kind: 'directory', value: '/tmp/x' }, description: longDescription,
+    }).description).toBe(longDescription)
+    expect(() => parseSkillInstallInput({
+      name: 'my-skill', source: { kind: 'directory', value: '/tmp/x' },
+      description: 'x'.repeat(MAX_SKILL_DESCRIPTION + 1),
+    })).toThrow(/too long/)
     expect(() => parseSkillInstallInput({ name: 'Bad Name', source: { kind: 'file', value: '/x.md' } })).toThrow(/kebab/)
     expect(() => parseSkillInstallInput({ name: 'ok', source: { kind: 'zip', value: '/x' } })).toThrow(/source.kind/)
     expect(() => parseSkillInstallInput({ name: 'ok', source: { kind: 'file', value: ' ' } })).toThrow(/required/)

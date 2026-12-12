@@ -5,7 +5,7 @@
  */
 import { spawn } from 'node:child_process'
 import {
-  copyFile, cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat,
+  copyFile, cp, lstat, mkdir, readFile, readdir, realpath, rm, stat,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -19,15 +19,17 @@ import { capabilityKey, isSkillName, normalizeSkillKey } from '../shared/keys.js
 import { hubError, errorText } from '../shared/errors.js'
 import { InputError, parseSkillArchiveInput, parseSkillInstallInput } from '../shared/parse.js'
 import {
-  assertInside, exists, expandHome, MAX_SKILL_BYTES, MAX_SKILL_FILES, MAX_SKILL_TOTAL_BYTES, SKILL_CONTENT_LIMIT, writeFileAtomic,
+  assertInside, exists, expandHome, isDirectChild, MAX_SKILL_FILES, MAX_SKILL_TOTAL_BYTES,
+  moveIntoTrash, movePath, writeFileAtomic,
 } from './util.js'
 import { MAX_SKILL_ARCHIVE_BYTES } from '../shared/limits.js'
 import { extractSkillArchive } from './skill-archive.js'
-import { bodyExcerpt, isDirectory, parseSkillDocument } from './interop/skills.js'
+import { formatSkillContent, isDirectory, parseSkillDocument } from './interop/skills.js'
 import { MASK_PROVIDER, type DisabledEntry, type DisabledManifest } from './skills-state.js'
 import type { ActivityLog } from './activity.js'
 import type { SerialQueue } from './util.js'
 import type { UndoRegistry } from './undo.js'
+import { assertTrashEntry, type TrashCatalog, type TrashSkillRecord } from './trash.js'
 
 /** Name of the directory under `$DSH_HOME`. */
 export const SKILLS_DIR = 'skills'
@@ -83,10 +85,14 @@ interface AdapterDeps {
   ctx: Context
   dshHome: string
   workspaceRoot: string
+  /** Shared agents library, usually `~/.agents`. */
+  agentsHome: string
   queue: SerialQueue
   undo: UndoRegistry
   activity: ActivityLog
   manifest: DisabledManifest
+  /** Recycle bin. Absent in tests that only exercise the 5-second undo. */
+  trash?: TrashCatalog
   /** Invalidate the mask provider's catalog cache after a manifest change. */
   invalidate: () => void
 }
@@ -105,9 +111,14 @@ export function skillSourceLabel(source: string): string {
   }
 }
 
-/** Whether a source is a directory this plugin may uninstall from. */
-function removableSource(source: string): boolean {
-  return source === 'user-dsh' || source === 'project-dsh'
+/** DSH Bundled skills ship with the product and are never uninstalled. */
+function bundledSource(source: string): boolean {
+  return source === 'bundled'
+}
+
+/** Project skills live in the workspace and stay with the repository. */
+function projectSource(source: string): boolean {
+  return source === 'project-dsh' || source === 'project-agents'
 }
 
 /** The instruction file or flat file path that belongs to a managed skill. */
@@ -193,20 +204,24 @@ export class DshSkillsAdapter {
   private readonly ctx: Context
   private readonly dshHome: string
   private readonly workspaceRoot: string
+  private readonly agentsHome: string
   private readonly queue: SerialQueue
   private readonly undo: UndoRegistry
   private readonly activity: ActivityLog
   private readonly manifest: DisabledManifest
+  private readonly trash: TrashCatalog | undefined
   private readonly invalidate: () => void
 
   constructor(deps: AdapterDeps) {
     this.ctx = deps.ctx
     this.dshHome = deps.dshHome
     this.workspaceRoot = deps.workspaceRoot
+    this.agentsHome = deps.agentsHome
     this.queue = deps.queue
     this.undo = deps.undo
     this.activity = deps.activity
     this.manifest = deps.manifest
+    this.trash = deps.trash
     this.invalidate = deps.invalidate
   }
 
@@ -218,27 +233,38 @@ export class DshSkillsAdapter {
     return join(this.dshHome, 'capability-hub', 'trash')
   }
 
-  /** Directories under `$DSH_HOME/skills` this plugin may write. */
-  private insideSkillsRoot(path: string): boolean {
+  /** Directories that hold the shared `user-agents` library. */
+  private agentsSkillRoots(): string[] {
+    return [join(this.agentsHome, 'skills'), join(this.agentsHome, 'skill')]
+  }
+
+  /**
+   * Whether `target` sits inside `root` without being the root itself.
+   * `direct` additionally requires a single path segment, so a skill removal
+   * cannot take a parent that holds other skills.
+   */
+  private contained(root: string, target: string, direct: boolean): boolean {
     try {
-      assertInside(this.root, path)
-      return true
+      const resolved = assertInside(root, target)
+      if (resolved === resolve(root)) return false
+      return direct ? isDirectChild(root, target) : true
     } catch {
       return false
     }
   }
 
-  /** Whether a discovered skill can be removed (its files are ours to move). */
+  /**
+   * Whether a discovered skill can be removed. Bundled skills and anything in
+   * the workspace stay. A skill is removable only from the user skills root
+   * or the global agents library.
+   */
   private canRemovePath(path: string | undefined, source: string): boolean {
-    if (path === undefined || !removableSource(source)) return false
+    if (path === undefined || bundledSource(source) || projectSource(source)) return false
     const target = skillPathOf(path)
-    if (source === 'user-dsh') return this.insideSkillsRoot(target)
-    try {
-      assertInside(this.workspaceRoot, target)
-      return true
-    } catch {
-      return false
-    }
+    if (source === 'user-dsh') return this.contained(this.root, target, true)
+    if (source === 'user-agents') return this.agentsSkillRoots().some(root => this.contained(root, target, true))
+    return this.contained(this.root, target, true)
+      || this.agentsSkillRoots().some(root => this.contained(root, target, true))
   }
 
   /** The Host's agent-preset roster, when this deployment mounts one. */
@@ -357,6 +383,7 @@ export class DshSkillsAdapter {
       redactedFields: [],
       needsCredential: false,
       installedScopes: ['dsh'],
+      removableScopes: removable ? ['dsh'] : [],
       skill,
       managed: {
         canEdit: false,
@@ -386,14 +413,12 @@ export class DshSkillsAdapter {
     const items: CapabilityItem[] = []
     const seen = new Set<string>()
     const ineffective: string[] = []
-    const stillPublished: string[] = []
     for (const summary of observed.skills) {
       const key = normalizeSkillKey(summary.name)
       seen.add(key)
       const entry = disabled.get(key)
       const masked = summary.provider === MASK_PROVIDER
       if (entry !== undefined && !masked) ineffective.push(summary.name)
-      if (masked && observed.unenforced.has(key)) stillPublished.push(summary.name)
       const path = masked ? entry?.path ?? summary.path : summary.path
       const source = masked ? entry?.source ?? summary.source : summary.source
       items.push(this.itemFor(summary.name, masked ? entry?.description ?? summary.description : summary.description, path, source, {
@@ -416,7 +441,6 @@ export class DshSkillsAdapter {
       missingSource.push(entry.name)
     }
     warnOnce(warnings, ineffective, '的停用记录没有生效，可重新启用清理。')
-    warnOnce(warnings, stillPublished, '已停用，但 Agent preset 层仍发布同名 Skill，Agent 内依然可见。')
     warnOnce(warnings, missingSource, '的停用记录指向不存在的来源。')
     return { items, warnings }
   }
@@ -610,14 +634,7 @@ export class DshSkillsAdapter {
 
   /** Move one path into the trash and return its new location. */
   private async moveToTrash(name: string, target: string): Promise<string> {
-    await mkdir(this.trashRoot, { recursive: true })
-    const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-')
-    let destination = join(this.trashRoot, `${stamp}-${name}`)
-    for (let index = 2; await exists(destination); index++) {
-      destination = join(this.trashRoot, `${stamp}-${name}-${index}`)
-    }
-    await rename(target, destination)
-    return destination
+    return moveIntoTrash(this.trashRoot, name, target)
   }
 
   /** Wait for the filesystem watcher to publish a new skill, bounded. */
@@ -735,24 +752,85 @@ export class DshSkillsAdapter {
         throw hubError('capability-hub/not-found', `未找到 Skill「${name}」`, { key: capabilityKey('skill', name) })
       }
       if (!this.canRemovePath(path, source ?? 'custom')) {
-        throw hubError('capability-hub/read-only', `Skill「${name}」不在可写目录内，只能停用`, {
-          key: capabilityKey('skill', name),
-          reason: source ?? 'external',
-        })
+        throw hubError(
+          'capability-hub/read-only',
+          bundledSource(source ?? '')
+            ? `Skill「${name}」来自 DSH Bundled，不能卸载`
+            : projectSource(source ?? '')
+              ? `Skill「${name}」在项目目录中，不能卸载`
+              : `Skill「${name}」不在可写目录内，只能停用`,
+          {
+            key: capabilityKey('skill', name),
+            reason: source ?? 'external',
+          },
+        )
       }
       const target = skillPathOf(path)
       const destination = await this.moveToTrash(name, target)
       await this.manifest.remove(name)
       this.invalidate()
+      const record = this.trash === undefined ? undefined : await this.trash.add({
+        kind: 'skill',
+        name,
+        origin: skillSourceLabel(source ?? 'custom'),
+        agent: 'dsh',
+        source: source ?? 'custom',
+        trashPath: destination,
+        originalPath: target,
+        ...(manifestEntry === undefined ? {} : { disabled: manifestEntry }),
+      })
       const undoToken = this.undo.register(async () => {
-        await mkdir(dirname(target), { recursive: true })
-        await rename(destination, target)
-        if (manifestEntry !== undefined) await this.manifest.restore(manifestEntry)
-        this.invalidate()
+        await this.queue.run(async () => {
+          if (await exists(destination) && !(await exists(target))) {
+            await mkdir(dirname(target), { recursive: true })
+            await movePath(destination, target)
+          }
+          if (manifestEntry !== undefined) await this.manifest.restore(manifestEntry)
+          if (record !== undefined) await this.trash?.drop(record.id)
+          this.invalidate()
+        })
       })
       this.activity.append('remove', `卸载 Skill「${name}」`, true)
-      return { ok: true, message: `已卸载「${name}」，可在 5 秒内撤销`, undoToken }
+      return { ok: true, message: `已卸载「${name}」，可在 5 秒内撤销，或从回收站恢复`, undoToken }
     })
+  }
+
+  /**
+   * Move one trashed DSH skill back to the path it was removed from.
+   * @param record - recycle-bin record.
+   */
+  async restoreTrash(record: TrashSkillRecord): Promise<void> {
+    if (record.agent !== 'dsh') {
+      throw hubError('capability-hub/invalid-input', '这不是 DSH 的 Skill', { field: 'agent' })
+    }
+    if (!this.canRemovePath(record.originalPath, record.source)) {
+      throw hubError('capability-hub/read-only', `Skill「${record.name}」的原位置不可写，无法恢复`, {
+        key: capabilityKey('skill', record.name),
+        reason: record.source,
+      })
+    }
+    try {
+      await assertTrashEntry(this.trashRoot, record.trashPath)
+    } catch (error) {
+      throw hubError('capability-hub/read-only', `Skill「${record.name}」不在回收站目录内`, {
+        key: capabilityKey('skill', record.name),
+        reason: errorText(error),
+      })
+    }
+    if (!(await exists(record.trashPath))) {
+      throw hubError('capability-hub/not-found', `回收站里已经没有 Skill「${record.name}」的文件`, {
+        key: capabilityKey('skill', record.name),
+      })
+    }
+    if (await exists(record.originalPath)) {
+      throw hubError('capability-hub/conflict', `Skill「${record.name}」的原位置已有文件，无法恢复`, {
+        key: capabilityKey('skill', record.name),
+      })
+    }
+    await mkdir(dirname(record.originalPath), { recursive: true })
+    await movePath(record.trashPath, record.originalPath)
+    if (record.disabled !== undefined) await this.manifest.restore(record.disabled)
+    this.invalidate()
   }
 
   /**
@@ -772,19 +850,7 @@ export class DshSkillsAdapter {
     if (text.length === 0) {
       throw hubError('capability-hub/io-failed', `无法读取 Skill「${name}」的定义`, { path: summary.path, message: 'read failed' })
     }
-    const limited = text.slice(0, MAX_SKILL_BYTES)
-    const document = parseSkillDocument(limited)
-    const truncated = document.body.length > SKILL_CONTENT_LIMIT || text.length > MAX_SKILL_BYTES
-    const markdown = `---\n${Object.entries(document.frontmatter)
-      .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
-      .join('\n')}\n---\n\n${document.body.slice(0, SKILL_CONTENT_LIMIT)}`
-    return {
-      name,
-      description: document.description ?? bodyExcerpt(document.body),
-      markdown,
-      truncated,
-      path: summary.path,
-    }
+    return formatSkillContent(name, summary.path, text)
   }
 
   /**

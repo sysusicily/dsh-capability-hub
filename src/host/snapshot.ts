@@ -1,22 +1,22 @@
 /**
  * Fold DSH rows and read-only third-party discovery into the one immutable
- * snapshot the page renders. DSH wins every duplicate key; the other agents'
- * copies only contribute `installedScopes`.
+ * snapshot the page renders. DSH wins every duplicate key. Other agents still
+ * contribute `installedScopes`, and each skill copy keeps its own path.
  */
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type { AgentId, AgentView, CapabilityItem, HubSnapshot } from '../shared/types.js'
+import type { AgentId, AgentView, CapabilityItem, HubSnapshot, SkillPlace } from '../shared/types.js'
 import { capabilityKey } from '../shared/keys.js'
 import { redactConfig } from '../shared/redact.js'
 import { bridgeMissingCount } from '../shared/filter.js'
-import { agentViews } from './interop/agents.js'
-import type { AgentContext } from './interop/agents.js'
+import { agentViews, isRemovableSkillPlace, skillPlace, type AgentContext } from './interop/agents.js'
 import type { ExternalScanner } from './interop/scan.js'
 import type { NormalizedServer } from './interop/parse-config.js'
 import type { ScannedSkill } from './interop/skills.js'
 import type { DshMcpAdapter } from './dsh-mcp.js'
 import type { DshSkillsAdapter } from './dsh-skills.js'
 import type { ActivityLog } from './activity.js'
+import type { TrashCatalog } from './trash.js'
 
 interface BuilderDeps {
   ctx: Context
@@ -25,6 +25,7 @@ interface BuilderDeps {
   scanner: ExternalScanner
   agentContext: AgentContext
   activity: ActivityLog
+  trash: TrashCatalog
   profilePatchPath: string
 }
 
@@ -81,8 +82,12 @@ function externalMcpItem(agent: AgentView, file: string, server: NormalizedServe
   }
 }
 
-/** Build the read-only card for one external skill. */
-function externalSkillItem(agent: AgentView, skill: ScannedSkill): CapabilityItem {
+/**
+ * Build the card for one external skill. The skill files can be uninstalled;
+ * enablement and MCP-style edits stay off.
+ */
+function externalSkillItem(agent: AgentView, skill: ScannedSkill, ctx: AgentContext): CapabilityItem {
+  const removable = isRemovableSkillPlace(skillPlace(skill.root, ctx))
   return {
     key: capabilityKey('skill', skill.name),
     kind: 'skill',
@@ -98,6 +103,7 @@ function externalSkillItem(agent: AgentView, skill: ScannedSkill): CapabilityIte
     redactedFields: [],
     needsCredential: false,
     installedScopes: [agent.id],
+    removableScopes: removable ? [agent.id] : [],
     skill: {
       path: skill.path,
       modelInvocable: skill.modelInvocable,
@@ -109,15 +115,38 @@ function externalSkillItem(agent: AgentView, skill: ScannedSkill): CapabilityIte
       canEdit: false,
       canToggle: false,
       canRestart: false,
-      canRemove: false,
-      readOnlyReason: 'external',
+      canRemove: removable,
+      readOnlyReason: removable ? 'external' : 'project',
     },
   }
 }
 
-/** Fold a duplicate into the DSH-owned item, preserving DSH as owner. */
+/** The path this item would show before any other agent's copy is folded in. */
+function skillPlaceOf(item: CapabilityItem): SkillPlace {
+  return {
+    agent: item.owner,
+    source: item.source,
+    sourceLabel: item.sourceLabel,
+    target: item.target,
+    ...(item.skill === undefined ? {} : { skill: item.skill }),
+  }
+}
+
+/**
+ * Fold a duplicate into the winning item. DSH stays the owner when it is
+ * present. A skill also keeps every agent's path, so the other agent's
+ * overview does not repeat the DSH copy.
+ */
 function fold(existing: CapabilityItem, incoming: CapabilityItem): void {
   existing.installedScopes = [...new Set([...existing.installedScopes, ...incoming.installedScopes])]
+  const removable = new Set([...(existing.removableScopes ?? []), ...(incoming.removableScopes ?? [])])
+  existing.removableScopes = [...removable]
+  if (existing.kind !== 'skill') return
+  const places = existing.skillPlaces ?? [skillPlaceOf(existing)]
+  for (const place of incoming.skillPlaces ?? [skillPlaceOf(incoming)]) {
+    if (!places.some(current => current.agent === place.agent)) places.push(place)
+  }
+  existing.skillPlaces = places
 }
 
 /** Snapshot rebuild with a stable revision hash. */
@@ -162,7 +191,7 @@ export class SnapshotBuilder {
     for (const entry of scan.skills) {
       const agent = views.get(entry.agent)
       if (agent === undefined) continue
-      const item = externalSkillItem(agent, entry.skill)
+      const item = externalSkillItem(agent, entry.skill, this.deps.agentContext)
       const existing = byKey.get(item.key)
       if (existing !== undefined) {
         fold(existing, item)
@@ -186,10 +215,13 @@ export class SnapshotBuilder {
     }
 
     const orderedViews = [...views.values()]
+    const trash = await this.deps.trash.list()
+    warnings.push(...this.deps.trash.problems())
     const content = {
       agents: orderedViews,
       items: deduped,
       activity: this.deps.activity.list(),
+      trash,
       bridgeMissingCount: bridgeMissingCount(deduped),
       warnings: [...new Set(warnings)],
       credentialsAvailable: this.deps.mcp.credentialsAvailable,

@@ -25,6 +25,7 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
   // installed on Cursor and Claude counts once, matching the deduped list.
   const externalCount = items.filter(installedExternally).length
   const bridgeCount = snapshot?.bridgeMissingCount ?? 0
+  const trashCount = snapshot?.trash.length ?? 0
   // Only agents whose config or skill path exists on this machine. The scanner
   // still knows the full catalog; uninstalled rows stay out of the subnav.
   const installed = agents.filter(agent => agent.id !== 'dsh' && agent.available)
@@ -66,6 +67,7 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
           <Icon name="terminal" />
           DSH 能力
           <span className="ch-count">{dshCount}</span>
+          <Icon name="down" className="ch-caret" />
         </button>
         <button
           type="button"
@@ -112,9 +114,15 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
           <Icon name="bridge" />
           待引入
           <span className="ch-count">{bridgeCount}</span>
+          <Icon name="down" className="ch-caret" />
         </button>
       </nav>
       <div className="ch-nav-label">工具</div>
+      <button type="button" className="ch-nav-item" onClick={() => store.openTrash()}>
+        <Icon name="trash" />
+        回收站
+        <span className="ch-count">{trashCount}</span>
+      </button>
       <button type="button" className="ch-nav-item" onClick={() => store.openActivity()}>
         <Icon name="clock" />
         操作记录
@@ -137,11 +145,10 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
           {liveLabel}
         </div>
         {state.snapshot?.profilePatchPath !== undefined ? (
-          <div className="ch-plugin-chip" style={{ marginTop: 8 }} title={state.snapshot.profilePatchPath}>
+          <div className="ch-plugin-chip ch-path-chip">
             <Icon name="clip" />
-            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {state.snapshot.profilePatchPath}
-            </div>
+            <div className="ch-path-chip-text">{state.snapshot.profilePatchPath}</div>
+            <div className="ch-path-tip" role="tooltip">{state.snapshot.profilePatchPath}</div>
           </div>
         ) : null}
       </div>

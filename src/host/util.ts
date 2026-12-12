@@ -4,8 +4,8 @@
  * same queue so two clicks cannot interleave a manifest and a directory move.
  */
 import { constants } from 'node:fs'
-import { access, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { access, cp, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /** Largest external configuration file the scanner reads. */
 export const MAX_CONFIG_BYTES = 2 * 1024 * 1024
@@ -112,6 +112,53 @@ export async function exists(file: string): Promise<boolean> {
 }
 
 /**
+ * Move a file or directory. A cross-device rename is copied, then the source is removed.
+ * @param from - current path.
+ * @param to - destination path.
+ */
+export async function movePath(from: string, to: string): Promise<void> {
+  try {
+    await rename(from, to)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EXDEV') throw error
+    await cp(from, to, { recursive: true, dereference: false })
+    await rm(from, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Whether `target` is one file or directory directly inside `root`.
+ * @param root - allowed parent.
+ * @param target - candidate child.
+ * @returns true when the relative path is a single segment.
+ */
+export function isDirectChild(root: string, target: string): boolean {
+  const rel = relative(resolve(root), resolve(target))
+  return rel.length > 0 && rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.includes(sep)
+}
+
+/**
+ * Move one skill path into a timestamped trash directory.
+ * @param trashRoot - directory that holds removed skills.
+ * @param name - skill name, used only in the trash entry name.
+ * @param target - file or directory to move.
+ * @returns the trash path.
+ */
+export async function moveIntoTrash(trashRoot: string, name: string, target: string): Promise<string> {
+  await mkdir(trashRoot, { recursive: true })
+  const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-')
+  const safe = name.replaceAll(/[^a-z0-9-]+/gi, '-').replaceAll(/^-|-$/g, '').slice(0, 64)
+  const label = safe.length > 0 ? safe : 'skill'
+  let destination = join(trashRoot, `${stamp}-${label}`)
+  for (let index = 2; await exists(destination); index += 1) {
+    destination = join(trashRoot, `${stamp}-${label}-${index}`)
+  }
+  await movePath(target, destination)
+  return destination
+}
+
+/**
  * List one directory, returning an empty list when it does not exist.
  * @param directory - path to list.
  * @returns entries with their types.
@@ -139,9 +186,16 @@ export function expandHome(value: string, home: string): string {
   return isAbsolute(value) ? value : resolve(value)
 }
 
-/** Serial executor for filesystem mutations. */
+/**
+ * Serial executor for filesystem mutations.
+ * A call made from inside the running task joins that task. Import and catalog
+ * installs already hold the queue, then call `skills.install` / `mcp.install`,
+ * which take it again; waiting for the outer task there never finishes.
+ */
 export class SerialQueue {
   private tail: Promise<unknown> = Promise.resolve()
+  /** How many tasks on this queue are currently inside `run`. */
+  private depth = 0
 
   /**
    * Run one task after every previously queued task settled.
@@ -149,9 +203,20 @@ export class SerialQueue {
    * @returns the task's result.
    */
   run<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.tail.then(task, task)
+    if (this.depth > 0) return this.enter(task)
+    const next = this.tail.then(() => this.enter(task), () => this.enter(task))
     this.tail = next.then(() => undefined, () => undefined)
     return next
+  }
+
+  /** Run `task` as part of the queue turn that is already in progress. */
+  private enter<T>(task: () => Promise<T>): Promise<T> {
+    this.depth += 1
+    return Promise.resolve()
+      .then(task)
+      .finally(() => {
+        this.depth -= 1
+      })
   }
 }
 

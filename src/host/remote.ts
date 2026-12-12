@@ -10,20 +10,24 @@ import type {
   SkillContentView, UndoResult,
 } from '../shared/types.js'
 import { hubError } from '../shared/errors.js'
-import { parseIndices, parseKeys, parseTarget, readString } from '../shared/parse.js'
+import { isAgentId, parseIndices, parseKeys, parseTarget, readOptionalString, readString } from '../shared/parse.js'
 import type { DshMcpAdapter } from './dsh-mcp.js'
 import type { DshSkillsAdapter } from './dsh-skills.js'
+import type { ExternalSkillRemover } from './external-skills.js'
 import type { InstallCoordinator } from './install.js'
 import type { SnapshotBuilder } from './snapshot.js'
 import type { UndoRegistry } from './undo.js'
+import type { TrashBin } from './trash.js'
 
 interface RemoteDeps {
   ctx: Context
   builder: SnapshotBuilder
   mcp: DshMcpAdapter
   skills: DshSkillsAdapter
+  externalSkills: ExternalSkillRemover
   installs: InstallCoordinator
   undo: UndoRegistry
+  trash: TrashBin
 }
 
 /** Namespace service mounted as `ctx.capabilityHub`. */
@@ -209,11 +213,24 @@ export class CapabilityHubRemote extends TypertRemoteService {
     }
   }
 
-  /** Remove one user-installed skill. */
+  /**
+   * Remove one skill. `dsh` removes the DSH copy unless it is bundled; any
+   * other agent id removes that agent's skill files.
+   *
+   * The parameter is named `agentScope` on purpose. SRC mode treats a
+   * parameter named `agent` as the Agent lookup and rewrites its wire field
+   * to `agentId`, which the page cannot satisfy with a plain agent id.
+   */
   @Remote
-  async removeSkill(name: string): Promise<MutationResult> {
+  async removeSkill(name: string, agentScope?: string): Promise<MutationResult> {
+    const skillName = readString(name, 'name', 64)
+    const requested = readOptionalString(agentScope, 'agentScope', 32)?.trim() ?? ''
+    const scope = requested.length === 0 ? 'dsh' : requested
+    if (!isAgentId(scope)) throw hubError('capability-hub/invalid-input', '未知的 Agent', { field: 'agentScope' })
     try {
-      return await this.deps.skills.remove(readString(name, 'name', 64))
+      return scope === 'dsh'
+        ? await this.deps.skills.remove(skillName)
+        : await this.deps.externalSkills.remove(scope, skillName)
     } finally {
       this.touch()
     }
@@ -240,10 +257,18 @@ export class CapabilityHubRemote extends TypertRemoteService {
     }
   }
 
-  /** Read one skill's full definition for the drawer. */
+  /**
+   * Read one skill's definition for the drawer.
+   * `dsh` reads the copy under DSH. Any other agent reads the file still in
+   * that agent's skill directory.
+   */
   @Remote
-  async getSkillContent(name: string): Promise<SkillContentView> {
-    return this.deps.skills.content(readString(name, 'name', 64))
+  async getSkillContent(name: string, agent: string): Promise<SkillContentView> {
+    const skillName = readString(name, 'name', 64)
+    const scope = readString(agent, 'agent', 32)
+    if (scope === 'dsh') return this.deps.skills.content(skillName)
+    if (!isAgentId(scope)) throw hubError('capability-hub/invalid-input', '未知的 Agent', { field: 'agent' })
+    return this.deps.externalSkills.content(scope, skillName)
   }
 
   /** List the local catalog. */
@@ -267,6 +292,26 @@ export class CapabilityHubRemote extends TypertRemoteService {
   async importCapabilities(keys: string[], target: string): Promise<BulkImportResult> {
     try {
       return await this.deps.installs.importCapabilities(parseKeys(keys), parseTarget(target))
+    } finally {
+      this.touch()
+    }
+  }
+
+  /** Put one recycle-bin item back. */
+  @Remote
+  async restoreTrash(id: string): Promise<MutationResult> {
+    try {
+      return await this.deps.trash.restore(readString(id, 'id', 80))
+    } finally {
+      this.touch()
+    }
+  }
+
+  /** Delete one recycle-bin item permanently. */
+  @Remote
+  async discardTrash(id: string): Promise<MutationResult> {
+    try {
+      return await this.deps.trash.discard(readString(id, 'id', 80))
     } finally {
       this.touch()
     }

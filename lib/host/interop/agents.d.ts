@@ -40,6 +40,18 @@ export interface AgentDefinition {
 }
 /** Default workspace when the sandbox service publishes none. */
 export declare function defaultAgentContext(extra?: AgentContext['extra']): AgentContext;
+/**
+ * Where a skill path lives.
+ * Global `~/.agents` stays writable even though it also sits under the home
+ * directory. A workspace path is project-level and stays read-only. Anything
+ * else under the home directory is user-level.
+ * @param path - skill file, skill directory, or skill root.
+ * @param ctx - home, agents home, and workspace.
+ * @returns `global`, `user`, or `project`.
+ */
+export declare function skillPlace(path: string, ctx: Pick<AgentContext, 'home' | 'agentsHome' | 'cwd'>): 'user' | 'global' | 'project';
+/** User-level skills and the global `~/.agents` library can be uninstalled. */
+export declare function isRemovableSkillPlace(place: 'user' | 'global' | 'project'): boolean;
 /** Every external agent, in sidebar order; DSH is presented by the Host itself. */
 export declare const EXTERNAL_AGENTS: readonly AgentDefinition[];
 /** DSH's own presentation. */

@@ -1,0 +1,110 @@
+/**
+ * External skill uninstall: only a direct child of a known skill root moves
+ * to the trash, and a symlink that leaves the root is not a skill we remove.
+ */
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { ActivityLog } from '../src/host/activity.js'
+import { ExternalSkillRemover } from '../src/host/external-skills.js'
+import type { AgentContext } from '../src/host/interop/agents.js'
+import { ExternalScanner } from '../src/host/interop/scan.js'
+import { SerialQueue } from '../src/host/util.js'
+import { UndoRegistry } from '../src/host/undo.js'
+
+const skillMarkdown = (name: string, description = '') => `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n`
+
+async function write(path: string, text: string): Promise<void> {
+  await mkdir(join(path, '..'), { recursive: true })
+  await writeFile(path, text, 'utf8')
+}
+
+describe('ExternalSkillRemover', () => {
+  let home: string
+
+  afterEach(async () => {
+    if (home !== undefined) await rm(home, { recursive: true, force: true })
+  })
+
+  function build(context: AgentContext): { remover: ExternalSkillRemover; undo: UndoRegistry } {
+    const undo = new UndoRegistry()
+    return {
+      undo,
+      remover: new ExternalSkillRemover({
+        scanner: new ExternalScanner(context),
+        context,
+        queue: new SerialQueue(),
+        undo,
+        activity: new ActivityLog(),
+        trashRoot: join(home, 'trash'),
+      }),
+    }
+  }
+
+  it('moves a Claude skill to the trash and restores it on undo', async () => {
+    home = await mkdtemp(join(tmpdir(), 'dsh-ch-ext-skill-'))
+    const context: AgentContext = {
+      home,
+      agentsHome: join(home, '.agents'),
+      cwd: join(home, 'project'),
+      extra: {},
+    }
+    const skill = join(home, '.claude', 'skills', 'review', 'SKILL.md')
+    await write(skill, skillMarkdown('review', 'R'))
+    const { remover, undo } = build(context)
+
+    const content = await remover.content('claude', 'review')
+    expect(content.path).toBe(await realpath(skill))
+    expect(content.markdown).toContain('name: review')
+
+    const result = await remover.remove('claude', 'review')
+    expect(result.message).toContain('Claude Code')
+    await expect(readFile(skill, 'utf8')).rejects.toThrow()
+    const trashed = await readdir(join(home, 'trash'))
+    expect(trashed.some(entry => entry.includes('review'))).toBe(true)
+
+    await undo.undo(result.undoToken as string)
+    expect(await readFile(skill, 'utf8')).toContain('name: review')
+  })
+
+  it('does not remove a skill reached through a symlink outside the root', async () => {
+    home = await mkdtemp(join(tmpdir(), 'dsh-ch-ext-skill-'))
+    const context: AgentContext = {
+      home,
+      agentsHome: join(home, '.agents'),
+      cwd: join(home, 'project'),
+      extra: {},
+    }
+    const outside = join(home, 'outside', 'secret', 'SKILL.md')
+    await write(outside, skillMarkdown('secret', 'S'))
+    await mkdir(join(home, '.claude', 'skills'), { recursive: true })
+    await symlink(join(home, 'outside', 'secret'), join(home, '.claude', 'skills', 'secret'))
+    const { remover } = build(context)
+
+    await expect(remover.remove('claude', 'secret')).rejects.toThrow(/未找到/)
+    expect(await readFile(outside, 'utf8')).toContain('name: secret')
+  })
+
+  it('removes a global ~/.agents skill and refuses a project skill', async () => {
+    home = await mkdtemp(join(tmpdir(), 'dsh-ch-ext-skill-'))
+    const context: AgentContext = {
+      home,
+      agentsHome: join(home, '.agents'),
+      cwd: join(home, 'project'),
+      extra: {},
+    }
+    const globalSkill = join(home, '.agents', 'skills', 'grill-me', 'SKILL.md')
+    const projectSkill = join(home, 'project', '.claude', 'skills', 'local', 'SKILL.md')
+    await write(globalSkill, skillMarkdown('grill-me', 'G'))
+    await write(projectSkill, skillMarkdown('local', 'L'))
+    const { remover } = build(context)
+
+    const removed = await remover.remove('cursor', 'grill-me')
+    expect(removed.ok).toBe(true)
+    await expect(readFile(globalSkill, 'utf8')).rejects.toThrow()
+
+    await expect(remover.remove('claude', 'local')).rejects.toThrow(/项目目录/)
+    expect(await readFile(projectSkill, 'utf8')).toContain('name: local')
+  })
+})

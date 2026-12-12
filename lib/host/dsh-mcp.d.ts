@@ -19,6 +19,7 @@ import { InputError } from '../shared/parse.js';
 import type { ActivityLog } from './activity.js';
 import type { SerialQueue } from './util.js';
 import type { UndoRegistry } from './undo.js';
+import type { TrashCatalog, TrashMcpRecord } from './trash.js';
 /** The module a server row instantiates. Present from DSH 0.2.3. */
 export declare const MCP_ROW_MODULE = "@deepseek-ai/dsh-mcp-manager/server";
 interface AdapterDeps {
@@ -26,6 +27,8 @@ interface AdapterDeps {
     queue: SerialQueue;
     undo: UndoRegistry;
     activity: ActivityLog;
+    /** Recycle bin. Absent in tests that only exercise the 5-second undo. */
+    trash?: TrashCatalog;
 }
 /** Read a value at a redaction path (`env.TOKEN`, `args[1]`). */
 declare function valueAtPath(config: Record<string, unknown>, path: string): unknown;
@@ -34,6 +37,7 @@ export declare class DshMcpAdapter {
     private readonly ctx;
     private readonly queue;
     private readonly undo;
+    private readonly trash;
     private readonly activity;
     /** Plaintext secrets lifted out of a config for a draft, keyed by reference. */
     private readonly credentialDrafts;
@@ -150,6 +154,11 @@ export declare class DshMcpAdapter {
      * @returns the mutation result.
      */
     remove(name: string): Promise<MutationResult>;
+    /**
+     * Insert one trashed MCP server again.
+     * @param record - recycle-bin record.
+     */
+    restoreTrash(record: TrashMcpRecord): Promise<void>;
     /**
      * Switch one row on or off through the plugin manager.
      * @param name - server name.

@@ -33,8 +33,11 @@ export type ModalState = {
 } | {
     kind: 'uninstall';
     key: string;
+    agent?: AgentId;
 } | {
     kind: 'activity';
+} | {
+    kind: 'trash';
 } | {
     kind: 'integration';
 } | null;
@@ -111,9 +114,14 @@ export declare class HubStore {
     setInstallKind(kind: CapabilityKind): void;
     setInstallTab(tab: InstallTab): void;
     private installKindFor;
-    openUninstall(key: string): void;
+    openUninstall(key: string, agent?: AgentId): void;
     openActivity(): void;
+    openTrash(): void;
     openIntegration(): void;
+    /** Put one recycle-bin item back and refresh the page. */
+    restoreTrash(id: string): Promise<void>;
+    /** Delete one recycle-bin item permanently. */
+    discardTrash(id: string): Promise<void>;
     closeModal(): void;
     /** Esc closes the modal first, then the drawer. */
     escape(): void;
@@ -128,7 +136,7 @@ export declare class HubStore {
     private toggleItem;
     toggle(key: string): Promise<void>;
     restart(item: CapabilityItem): Promise<void>;
-    /** Remove one capability from DSH after the confirmation dialog. */
+    /** Remove one capability after the confirmation dialog. */
     confirmRemove(): Promise<void>;
     /** Install one external capability into DSH. */
     installKey(key: string): Promise<void>;
@@ -144,8 +152,12 @@ export declare class HubStore {
     updateMcp(name: string, input: unknown): Promise<void>;
     listCatalog(): Promise<CatalogItem[]>;
     installCatalog(names: string[]): Promise<void>;
-    /** Read one skill body for the drawer; throws with a readable message. */
-    skillContent(name: string): Promise<import("../shared/types.js").SkillContentView>;
+    /**
+     * Read one skill body for the drawer.
+     * Omit `agent` (or pass `dsh`) to read the DSH copy. Another agent id reads
+     * the file that still lives in that agent's directory.
+     */
+    skillContent(name: string, agent?: AgentId): Promise<import("../shared/types.js").SkillContentView>;
 }
 /** Visible items for one store state. */
 export declare function selectVisible(state: HubState): CapabilityItem[];

@@ -1,0 +1,209 @@
+/**
+ * Uninstall a skill that lives in another agent's skill directory. The scanner
+ * is asked again at removal time; only a direct child of that agent's skill
+ * root is moved into the trash. MCP configuration is never written.
+ */
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import type { AgentId, MutationResult, SkillContentView } from '../shared/types.js'
+import { capabilityKey, isSkillName, normalizeSkillKey } from '../shared/keys.js'
+import { hubError, errorText } from '../shared/errors.js'
+import { EXTERNAL_AGENTS, isRemovableSkillPlace, skillPlace, type AgentContext, type AgentDefinition } from './interop/agents.js'
+import type { ExternalScanner } from './interop/scan.js'
+import { formatSkillContent, scanSkillRoot, type ScannedSkill } from './interop/skills.js'
+import type { ActivityLog } from './activity.js'
+import { exists, isDirectChild, moveIntoTrash, movePath, type SerialQueue } from './util.js'
+import { assertTrashEntry, type TrashCatalog, type TrashSkillRecord } from './trash.js'
+import type { UndoRegistry } from './undo.js'
+
+interface RemoverDeps {
+  scanner: ExternalScanner
+  context: AgentContext
+  queue: SerialQueue
+  undo: UndoRegistry
+  activity: ActivityLog
+  trashRoot: string
+  /** Recycle bin. Absent when a caller only needs the move itself. */
+  trash?: TrashCatalog
+}
+
+/** Remove skill directories discovered under third-party agents. */
+export class ExternalSkillRemover {
+  private readonly deps: RemoverDeps
+
+  constructor(deps: RemoverDeps) {
+    this.deps = deps
+  }
+
+  /**
+   * Find a user-level or global copy. A skill that exists only in a project
+   * directory is refused.
+   * @param definition - the agent being uninstalled from.
+   * @param name - skill name.
+   * @returns the scanned skill and the root it was found under.
+   */
+  private async locate(definition: AgentDefinition, name: string): Promise<{ skill: ScannedSkill; root: string }> {
+    const key = normalizeSkillKey(name)
+    let sawProject = false
+    for (const root of definition.skillRoots(this.deps.context)) {
+      const scan = await scanSkillRoot(root)
+      const skill = scan.skills.find(entry => normalizeSkillKey(entry.name) === key)
+      if (skill === undefined) continue
+      if (!isRemovableSkillPlace(skillPlace(root, this.deps.context))) {
+        sawProject = true
+        continue
+      }
+      return { skill, root }
+    }
+    throw hubError(
+      sawProject ? 'capability-hub/read-only' : 'capability-hub/not-found',
+      sawProject ? `Skill「${name}」在项目目录中，不能卸载` : `未找到 Skill「${name}」`,
+      { key: capabilityKey('skill', name), ...(sawProject ? { reason: 'project' } : {}) },
+    )
+  }
+
+  /**
+   * Read the skill file that still lives in this agent's directory.
+   * Importing into DSH copies the files; this read stays on the original path.
+   * @param agent - agent whose skill root holds the files.
+   * @param name - skill name.
+   * @returns the definition at that agent's path.
+   */
+  async content(agent: AgentId, name: string): Promise<SkillContentView> {
+    if (agent === 'dsh') {
+      throw hubError('capability-hub/invalid-input', 'DSH 技能不从外部目录读取', { field: 'agent' })
+    }
+    if (!isSkillName(name)) {
+      throw hubError('capability-hub/invalid-input', 'Skill 名必须是 kebab-case', { field: 'name' })
+    }
+    const skill = await this.deps.scanner.findSkill(agent, normalizeSkillKey(name))
+    if (skill === undefined) {
+      throw hubError('capability-hub/not-found', `未找到 Skill「${name}」`, { key: capabilityKey('skill', name) })
+    }
+    const text = await readFile(skill.path, 'utf8').catch(() => '')
+    if (text.length === 0) {
+      throw hubError('capability-hub/io-failed', `无法读取 Skill「${name}」的定义`, { path: skill.path, message: 'read failed' })
+    }
+    return formatSkillContent(skill.name, skill.path, text)
+  }
+
+  /**
+   * Move one agent's copy of a skill into the trash.
+   * @param agent - agent whose skill root holds the files.
+   * @param name - skill name.
+   * @returns the mutation result with an undo token.
+   */
+  async remove(agent: AgentId, name: string): Promise<MutationResult> {
+    if (agent === 'dsh') {
+      throw hubError('capability-hub/invalid-input', 'DSH 技能不从外部目录卸载', { field: 'agent' })
+    }
+    if (!isSkillName(name)) {
+      throw hubError('capability-hub/invalid-input', 'Skill 名必须是 kebab-case', { field: 'name' })
+    }
+    return this.deps.queue.run(async () => {
+      const definition = EXTERNAL_AGENTS.find(entry => entry.id === agent)
+      if (definition === undefined) {
+        throw hubError('capability-hub/invalid-input', '未知的 Agent', { field: 'agent' })
+      }
+      const located = await this.locate(definition, name)
+      const realFile = await realpath(located.skill.path)
+      const target = located.skill.source === 'directory' ? dirname(realFile) : realFile
+      const info = await lstat(target)
+      if (info.isSymbolicLink()) {
+        throw hubError('capability-hub/read-only', `Skill「${name}」是符号链接，不能卸载`, {
+          key: capabilityKey('skill', name),
+          reason: 'symlink',
+        })
+      }
+      let realRoot: string
+      try {
+        realRoot = await realpath(located.root)
+      } catch {
+        throw hubError('capability-hub/read-only', `Skill「${name}」不在 ${definition.name} 的用户技能目录内，不能卸载`, {
+          key: capabilityKey('skill', name),
+          reason: 'project',
+        })
+      }
+      if (!isDirectChild(realRoot, target)) {
+        throw hubError('capability-hub/read-only', `Skill「${name}」不在 ${definition.name} 的用户技能目录内，不能卸载`, {
+          key: capabilityKey('skill', name),
+          reason: 'project',
+        })
+      }
+      const destination = await moveIntoTrash(this.deps.trashRoot, `${agent}-${name}`, target)
+      const record = this.deps.trash === undefined ? undefined : await this.deps.trash.add({
+        kind: 'skill',
+        name,
+        origin: definition.name,
+        agent,
+        source: 'external',
+        trashPath: destination,
+        originalPath: target,
+      })
+      const undoToken = this.deps.undo.register(async () => {
+        await this.deps.queue.run(async () => {
+          if (await exists(destination) && !(await exists(target))) {
+            await mkdir(dirname(target), { recursive: true })
+            await movePath(destination, target)
+          }
+          if (record !== undefined) await this.deps.trash?.drop(record.id)
+        })
+      })
+      this.deps.activity.append('remove', `卸载 ${definition.name} 的 Skill「${name}」`, true)
+      return { ok: true, message: `已从${definition.name}卸载「${name}」，可在 5 秒内撤销，或从回收站恢复`, undoToken }
+    })
+  }
+
+  /**
+   * Move one trashed external skill back into that agent's skill root.
+   * @param record - recycle-bin record.
+   */
+  async restoreTrash(record: TrashSkillRecord): Promise<void> {
+    if (record.agent === 'dsh') {
+      throw hubError('capability-hub/invalid-input', 'DSH 技能不从外部目录恢复', { field: 'agent' })
+    }
+    const definition = EXTERNAL_AGENTS.find(entry => entry.id === record.agent)
+    if (definition === undefined) {
+      throw hubError('capability-hub/invalid-input', '未知的 Agent', { field: 'agent' })
+    }
+    let allowed = false
+    for (const root of definition.skillRoots(this.deps.context)) {
+      if (!isRemovableSkillPlace(skillPlace(root, this.deps.context))) continue
+      if (isDirectChild(root, record.originalPath)) {
+        allowed = true
+        break
+      }
+    }
+    if (!allowed) {
+      throw hubError('capability-hub/read-only', `Skill「${record.name}」的原位置不在 ${definition.name} 的用户技能目录内`, {
+        key: capabilityKey('skill', record.name),
+        reason: 'project',
+      })
+    }
+    try {
+      await assertTrashEntry(this.deps.trashRoot, record.trashPath)
+    } catch (error) {
+      throw hubError('capability-hub/read-only', `Skill「${record.name}」不在回收站目录内`, {
+        key: capabilityKey('skill', record.name),
+        reason: errorText(error),
+      })
+    }
+    if (!(await exists(record.trashPath))) {
+      throw hubError('capability-hub/not-found', `回收站里已经没有 Skill「${record.name}」的文件`, {
+        key: capabilityKey('skill', record.name),
+      })
+    }
+    if (await exists(record.originalPath)) {
+      throw hubError('capability-hub/conflict', `Skill「${record.name}」的原位置已有文件，无法恢复`, {
+        key: capabilityKey('skill', record.name),
+      })
+    }
+    await mkdir(dirname(record.originalPath), { recursive: true })
+    await movePath(record.trashPath, record.originalPath)
+  }
+}
+
+/** Trash directory shared with DSH skill removal. */
+export function skillTrashRoot(dshHome: string): string {
+  return join(dshHome, 'capability-hub', 'trash')
+}

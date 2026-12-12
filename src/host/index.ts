@@ -1,7 +1,8 @@
 /**
  * Host entry: wire the two DSH adapters, the third-party scanner, the install
- * pipelines and the Remote service into one plugin. Nothing is written outside
- * DSH; every third-party path is read-only.
+ * pipelines and the Remote service into one plugin. MCP files outside DSH stay
+ * read-only. Skill uninstall may move a non-bundled skill directory into the
+ * trash, including one that lives under another agent's skill root.
  */
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -24,6 +25,8 @@ import { ExternalScanner } from './interop/scan.js'
 import { defaultAgentContext, type AgentContext } from './interop/agents.js'
 import { InstallCoordinator } from './install.js'
 import { SnapshotBuilder } from './snapshot.js'
+import { ExternalSkillRemover, skillTrashRoot } from './external-skills.js'
+import { TrashBin, TrashCatalog } from './trash.js'
 import { CapabilityHubRemote } from './remote.js'
 
 /** Extra MCP files and Skill roots per third-party agent. */
@@ -74,15 +77,18 @@ export default class CapabilityHubPlugin {
       return new DisabledSkillProvider(manifest, control)
     })
 
-    const mcp = new DshMcpAdapter({ ctx, queue, undo, activity })
+    const trashCatalog = new TrashCatalog(skillTrashRoot(dshHome))
+    const mcp = new DshMcpAdapter({ ctx, queue, undo, activity, trash: trashCatalog })
     const skills = new DshSkillsAdapter({
       ctx,
       dshHome,
       workspaceRoot,
+      agentsHome,
       queue,
       undo,
       activity,
       manifest,
+      trash: trashCatalog,
       invalidate: () => { invalidate() },
     })
 
@@ -93,6 +99,16 @@ export default class CapabilityHubPlugin {
       cwd: workspaceRoot,
     }
     const scanner = new ExternalScanner(agentContext)
+    const externalSkills = new ExternalSkillRemover({
+      scanner,
+      context: agentContext,
+      queue,
+      undo,
+      activity,
+      trashRoot: skillTrashRoot(dshHome),
+      trash: trashCatalog,
+    })
+    const trash = new TrashBin({ catalog: trashCatalog, skills, external: externalSkills, mcp, queue, activity })
     const installs = new InstallCoordinator({ queue, undo, mcp, skills, scanner })
     const builder = new SnapshotBuilder({
       ctx,
@@ -101,9 +117,10 @@ export default class CapabilityHubPlugin {
       scanner,
       agentContext,
       activity,
+      trash: trashCatalog,
       profilePatchPath: ctx.configEditor.documentPath,
     })
-    const remote = new CapabilityHubRemote(ctx, { ctx, builder, mcp, skills, installs, undo })
+    const remote = new CapabilityHubRemote(ctx, { ctx, builder, mcp, skills, externalSkills, installs, undo, trash })
 
     ctx.effect(() => () => {
       remote.dispose()

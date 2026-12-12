@@ -208,6 +208,30 @@ command = "uvx"
   })
 })
 
+describe('SerialQueue', () => {
+  it('runs a nested task before the outer one finishes, then the next caller', async () => {
+    const queue = new SerialQueue()
+    const order: string[] = []
+    const first = queue.run(async () => {
+      order.push('outer-start')
+      await queue.run(async () => {
+        order.push('nested')
+      })
+      order.push('outer-end')
+    })
+    const second = queue.run(async () => {
+      order.push('next')
+    })
+    await Promise.race([
+      Promise.all([first, second]),
+      new Promise<never>((_resolve, reject) => {
+        setTimeout(() => reject(new Error('queue hung')), 1000)
+      }),
+    ])
+    expect(order).toEqual(['outer-start', 'nested', 'outer-end', 'next'])
+  })
+})
+
 describe('cross-agent import', () => {
   it('imports MCP and skill sources by key', async () => {
     const state = harness()
@@ -263,6 +287,52 @@ describe('cross-agent import', () => {
     const state = harness()
     await expect(state.coordinator.importCapabilities(['mcp:a'], 'claude')).rejects.toThrow(/DSH/)
     await expect(state.coordinator.importCapabilities([], 'dsh')).rejects.toThrow(/至少选择/)
+  })
+
+  it('finishes an import when install takes the same queue', async () => {
+    const queue = new SerialQueue()
+    const undo = new UndoRegistry()
+    const installed: string[] = []
+    const coordinator = new InstallCoordinator({
+      queue,
+      undo,
+      mcp: {
+        names: async () => new Set<string>(),
+        install: (input: McpDraftInput) => queue.run(async () => {
+          installed.push(input.name)
+          return { items: [{ key: `mcp:${input.name}`, name: input.name, ok: true }] }
+        }),
+      } as unknown as DshMcpAdapter,
+      skills: {
+        names: async () => new Set<string>(),
+        install: (input: SkillInstallInput) => queue.run(async () => {
+          installed.push(input.name ?? '')
+          return { items: [{ key: `skill:${input.name ?? ''}`, name: input.name ?? '', ok: true }] }
+        }),
+      } as unknown as DshSkillsAdapter,
+      scanner: {
+        scan: async () => ({
+          mcp: [{ agent: 'cursor', file: '/c', server: { name: 'linear', transport: 'stdio', command: 'npx' } }],
+          skills: [{
+            agent: 'cursor',
+            skill: {
+              name: 'review', description: 'd', path: '/skills/review/SKILL.md', source: 'directory',
+              modelInvocable: true, userInvocable: true, bodyExcerpt: '', mtime: 1, root: '/skills',
+            },
+          }],
+          available: { cursor: true },
+          warnings: [],
+        }),
+      } as unknown as ExternalScanner,
+    })
+    const result = await Promise.race([
+      coordinator.importCapabilities(['mcp:linear', 'skill:review'], 'dsh'),
+      new Promise<never>((_resolve, reject) => {
+        setTimeout(() => reject(new Error('import hung on the shared queue')), 1000)
+      }),
+    ])
+    expect(result).toMatchObject({ requested: 2, installed: 2, failed: 0 })
+    expect(installed).toEqual(['linear', 'review'])
   })
 })
 

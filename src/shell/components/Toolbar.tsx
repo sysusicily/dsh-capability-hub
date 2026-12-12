@@ -87,10 +87,11 @@ export function Toolbar({ state, store, visible }: {
             <button
               type="button"
               className="ch-btn ch-sm ch-primary"
+              disabled={missing.some(item => state.pending.has(item.key))}
               onClick={() => { void store.installAll(missing.map(item => item.key)) }}
             >
               <Icon name="bridge" />
-              一键引入全部
+              {missing.some(item => state.pending.has(item.key)) ? '引入中…' : '一键引入全部'}
             </button>
           ) : null}
         </>

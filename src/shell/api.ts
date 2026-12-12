@@ -6,7 +6,7 @@
  */
 import type { RemoteResult, TypertRemoteNamespace } from '@deepseek-ai/dsh-typert-protocol'
 import type {
-  BulkImportResult, CatalogItem, HubSnapshot, InstallResult, McpEditDraft,
+  AgentId, BulkImportResult, CatalogItem, HubSnapshot, InstallResult, McpEditDraft,
   MutationResult, ParsedMcpPreview, ProbeView, SkillArchiveInstallInput, SkillContentView, SkillInstallInput,
   UndoResult,
 } from '../shared/types.js'
@@ -55,13 +55,15 @@ export interface HubApi {
   getMcpDraft(name: string): Promise<McpEditDraft>
   installSkill(input: SkillInstallInput): Promise<InstallResult>
   installSkillArchive(input: SkillArchiveInstallInput): Promise<InstallResult>
-  removeSkill(name: string): Promise<MutationResult>
+  removeSkill(name: string, agent?: AgentId): Promise<MutationResult>
   setSkillEnabled(name: string, enabled: boolean): Promise<MutationResult>
   restartSkill(name: string): Promise<MutationResult>
-  getSkillContent(name: string): Promise<SkillContentView>
+  getSkillContent(name: string, agent?: AgentId): Promise<SkillContentView>
   listCatalog(): Promise<CatalogItem[]>
   installCatalog(names: string[]): Promise<BulkImportResult>
   importCapabilities(keys: string[], target: 'dsh'): Promise<BulkImportResult>
+  restoreTrash(id: string): Promise<MutationResult>
+  discardTrash(id: string): Promise<MutationResult>
   undo(token: string): Promise<UndoResult>
   refresh(): Promise<void>
 }
@@ -112,8 +114,8 @@ export function createApi(face: CapabilityHubFace): HubApi {
     async installSkillArchive(input) {
       return unwrap(await face.installSkillArchive(input))
     },
-    async removeSkill(name) {
-      return unwrap(await face.removeSkill(name))
+    async removeSkill(name, agent = 'dsh') {
+      return unwrap(await face.removeSkill(name, agent))
     },
     async setSkillEnabled(name, enabled) {
       return unwrap(await face.setSkillEnabled(name, enabled))
@@ -121,8 +123,8 @@ export function createApi(face: CapabilityHubFace): HubApi {
     async restartSkill(name) {
       return unwrap(await face.restartSkill(name))
     },
-    async getSkillContent(name) {
-      return unwrap(await face.getSkillContent(name))
+    async getSkillContent(name, agent = 'dsh') {
+      return unwrap(await face.getSkillContent(name, agent))
     },
     async listCatalog() {
       return unwrap(await face.listCatalog())
@@ -132,6 +134,12 @@ export function createApi(face: CapabilityHubFace): HubApi {
     },
     async importCapabilities(keys, target) {
       return unwrap(await face.importCapabilities(keys, target))
+    },
+    async restoreTrash(id) {
+      return unwrap(await face.restoreTrash(id))
+    },
+    async discardTrash(id) {
+      return unwrap(await face.discardTrash(id))
     },
     async undo(token) {
       return unwrap(await face.undo(token))

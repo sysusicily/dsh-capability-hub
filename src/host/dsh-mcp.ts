@@ -33,6 +33,7 @@ import { InputError, parseMcpDraftInput } from '../shared/parse.js'
 import type { ActivityLog } from './activity.js'
 import type { SerialQueue } from './util.js'
 import type { UndoRegistry } from './undo.js'
+import type { TrashCatalog, TrashMcpRecord } from './trash.js'
 
 /** The module a server row instantiates. Present from DSH 0.2.3. */
 export const MCP_ROW_MODULE = '@deepseek-ai/dsh-mcp-manager/server'
@@ -86,6 +87,8 @@ interface AdapterDeps {
   queue: SerialQueue
   undo: UndoRegistry
   activity: ActivityLog
+  /** Recycle bin. Absent in tests that only exercise the 5-second undo. */
+  trash?: TrashCatalog
 }
 
 /** One row the adapter found in the Loader tree. */
@@ -200,6 +203,7 @@ export class DshMcpAdapter {
   private readonly ctx: Context
   private readonly queue: SerialQueue
   private readonly undo: UndoRegistry
+  private readonly trash: TrashCatalog | undefined
   private readonly activity: ActivityLog
   /** Plaintext secrets lifted out of a config for a draft, keyed by reference. */
   private readonly credentialDrafts = new Map<string, string>()
@@ -208,6 +212,7 @@ export class DshMcpAdapter {
     this.ctx = deps.ctx
     this.queue = deps.queue
     this.undo = deps.undo
+    this.trash = deps.trash
     this.activity = deps.activity
   }
 
@@ -679,17 +684,23 @@ export class DshMcpAdapter {
   }
 
   /** Delete one server row. */
-  private async removeRow(row: RowRecord): Promise<string> {
+  private async removeRow(row: RowRecord, trashId?: string): Promise<string> {
     const config = row.config
     const id = row.id
+    const name = row.serverName
     await this.ctx.configEditor.remove(row.entry)
     return this.undo.register(async () => {
-      await this.ctx.configEditor.insert({ id, name: MCP_ROW_MODULE, config })
+      await this.queue.run(async () => {
+        if (await this.rowFor(name) === undefined) {
+          await this.ctx.configEditor.insert({ id, name: MCP_ROW_MODULE, config })
+        }
+        if (trashId !== undefined) await this.trash?.drop(trashId)
+      })
     })
   }
 
   /** Delete one dictionary entry. */
-  private async removeDictionary(name: string, config: RowConfig): Promise<string> {
+  private async removeDictionary(name: string, config: RowConfig, trashId?: string): Promise<string> {
     const enabled = typeof config.enabled === 'boolean' ? config.enabled : undefined
     const prior = dictionaryPayload(config, enabled)
     await this.editServers((servers) => {
@@ -698,7 +709,13 @@ export class DshMcpAdapter {
       return next
     })
     return this.undo.register(async () => {
-      await this.editServers(servers => ({ ...servers, [name]: prior }))
+      await this.queue.run(async () => {
+        const servers = this.managerServers()
+        if (servers[name] === undefined) {
+          await this.editServers(current => ({ ...current, [name]: prior }))
+        }
+        if (trashId !== undefined) await this.trash?.drop(trashId)
+      })
     })
   }
 
@@ -817,12 +834,41 @@ export class DshMcpAdapter {
     return this.queue.run(async () => {
       const row = await this.requireRow(name)
       this.requireInserted(row)
+      const enabled = typeof row.config.enabled === 'boolean' ? row.config.enabled : undefined
+      const record = this.trash === undefined ? undefined : await this.trash.add({
+        kind: 'mcp',
+        name,
+        origin: 'DeepSeek Harness',
+        mode: row.dictionary === true ? 'dictionary' : 'row',
+        rowId: row.id,
+        config: row.dictionary === true ? dictionaryPayload(row.config, enabled) : row.config,
+      })
       const undoToken = row.dictionary === true
-        ? await this.removeDictionary(name, row.config)
-        : await this.removeRow(row)
+        ? await this.removeDictionary(name, row.config, record?.id)
+        : await this.removeRow(row, record?.id)
       this.activity.append('remove', `移除 MCP 服务「${name}」`, true)
-      return { ok: true, message: `已移除「${name}」，可在 5 秒内撤销`, undoToken }
+      return { ok: true, message: `已移除「${name}」，可在 5 秒内撤销，或从回收站恢复`, undoToken }
     })
+  }
+
+  /**
+   * Insert one trashed MCP server again.
+   * @param record - recycle-bin record.
+   */
+  async restoreTrash(record: TrashMcpRecord): Promise<void> {
+    const taken = await this.knownNames()
+    if ([...taken].some(existing => normalizeMcpKey(existing) === normalizeMcpKey(record.name))) {
+      throw hubError('capability-hub/conflict', `MCP 服务「${record.name}」已存在，无法从回收站恢复`, {
+        key: capabilityKey('mcp', record.name),
+      })
+    }
+    if (record.mode === 'dictionary') {
+      await this.editServers(servers => ({ ...servers, [record.name]: record.config }))
+      return
+    }
+    const ids = this.takenRowIds()
+    const id = ids.has(record.rowId) ? rowIdFor(record.name, ids) : record.rowId
+    await this.ctx.configEditor.insert({ id, name: MCP_ROW_MODULE, config: record.config })
   }
 
   /**

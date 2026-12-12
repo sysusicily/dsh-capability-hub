@@ -49,6 +49,7 @@ function snapshot(items: CapabilityItem[]): HubSnapshot {
     agents: [dsh],
     items,
     activity: [],
+    trash: [],
     bridgeMissingCount: 0,
     warnings: [],
     credentialsAvailable: true,

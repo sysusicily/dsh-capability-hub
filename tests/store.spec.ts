@@ -40,6 +40,7 @@ function snapshot(items: CapabilityItem[]): HubSnapshot {
     agents: [{ id: 'dsh', name: 'DeepSeek Harness', short: 'DSH', color: '#000', sub: '', root: '', writable: true, available: true }],
     items,
     activity: [],
+    trash: [],
     bridgeMissingCount: 0,
     warnings: [],
     credentialsAvailable: true,
@@ -103,8 +104,8 @@ function fakeApi(initial: HubSnapshot): FakeApi {
       api.mutations.push(['installSkillArchive', input])
       return { items: [{ key: 'skill:x', name: 'x', ok: true }] }
     },
-    async removeSkill(name) {
-      api.mutations.push(['removeSkill', name])
+    async removeSkill(name, agent = 'dsh') {
+      api.mutations.push(['removeSkill', name, agent])
       return { ok: true, message: `已卸载「${name}」`, undoToken: 'undo-skill' }
     },
     async setSkillEnabled(name, enabled) {
@@ -127,6 +128,14 @@ function fakeApi(initial: HubSnapshot): FakeApi {
         items: keys.map(key => ({ key, name: key, ok: true })),
         requested: keys.length, installed: keys.length, skipped: 0, failed: 0,
       }
+    },
+    async restoreTrash(id) {
+      api.mutations.push(['restoreTrash', id])
+      return { ok: true, message: `已恢复「${id}」` }
+    },
+    async discardTrash(id) {
+      api.mutations.push(['discardTrash', id])
+      return { ok: true, message: `已从回收站删除「${id}」` }
     },
     async undo(token) {
       api.undoCalls.push(token)
@@ -471,6 +480,69 @@ describe('HubStore mutations', () => {
     store.openUninstall('mcp:missing')
     await store.confirmRemove()
     expect(store.getState().modal).toBeNull()
+  })
+
+  it('restores and permanently deletes recycle-bin items', async () => {
+    const api = fakeApi(snapshot([]))
+    const store = await liveStore(api)
+    stores.push(store)
+    store.openTrash()
+    expect(store.getState().modal).toEqual({ kind: 'trash' })
+    await store.restoreTrash('trash-1')
+    await store.discardTrash('trash-2')
+    expect(api.mutations.filter(entry => entry[0] !== 'refresh')).toEqual([
+      ['restoreTrash', 'trash-1'],
+      ['discardTrash', 'trash-2'],
+    ])
+    expect(store.getState().modal).toEqual({ kind: 'trash' })
+    expect(store.getState().toasts.map(toast => toast.text)).toEqual(['已恢复「trash-1」', '已从回收站删除「trash-2」'])
+  })
+
+  it('uninstalls an external skill from its owner and blocks bundled skills', async () => {
+    const api = fakeApi(snapshot([
+      item('skill:review', 'review', {
+        owner: 'cursor',
+        installedScopes: ['cursor'],
+        source: 'external',
+        managed: { canEdit: false, canToggle: false, canRestart: false, canRemove: true, readOnlyReason: 'external' },
+        skill: { modelInvocable: true, userInvocable: true, source: 'external', path: '/cursor/skills/review/SKILL.md' },
+      }),
+      item('skill:bundled', 'bundled', {
+        source: 'bundled',
+        sourceLabel: 'DSH · Bundled',
+        managed: { canEdit: false, canToggle: true, canRestart: true, canRemove: false },
+        skill: { modelInvocable: true, userInvocable: true, source: 'bundled' },
+      }),
+      item('skill:project', 'dsh-responsive-ui', {
+        source: 'project-agents',
+        sourceLabel: 'AGENTS · Project',
+        managed: { canEdit: false, canToggle: true, canRestart: true, canRemove: false },
+        skill: {
+          modelInvocable: true,
+          userInvocable: true,
+          source: 'project-agents',
+          path: '/repo/.agents/skills/dsh-responsive-ui/SKILL.md',
+        },
+      }),
+    ]))
+    const store = await liveStore(api)
+    stores.push(store)
+
+    store.openUninstall('skill:review')
+    await store.confirmRemove()
+    expect(api.mutations[0]).toEqual(['removeSkill', 'review', 'cursor'])
+
+    store.openUninstall('skill:bundled')
+    await store.confirmRemove()
+    expect(store.getState().toasts.at(-1)?.text).toBe('DSH Bundled 技能不能卸载')
+
+    store.openUninstall('skill:project')
+    await store.confirmRemove()
+    expect(store.getState().toasts.at(-1)?.text).toBe('项目里的 Skill 不能卸载')
+
+    store.openUninstall('skill:review', 'claude')
+    await store.confirmRemove()
+    expect(store.getState().toasts.at(-1)?.text).toContain('没有安装')
   })
 
   it('installs a single external key and reports the bulk summary', async () => {

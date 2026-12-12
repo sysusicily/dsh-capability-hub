@@ -5,7 +5,7 @@
  */
 import { useState, type ReactNode } from 'react'
 import type { AgentView, CapabilityItem, CapabilityKind } from '../../shared/types.js'
-import { partitionReach, skillCatalogNote } from '../../shared/filter.js'
+import { partitionReach, skillCatalogNote, type ViewFilter } from '../../shared/filter.js'
 import { needsAttention } from '../../shared/status.js'
 import { Icon } from '../icons.js'
 import type { HubState, HubStore } from '../store.js'
@@ -89,7 +89,7 @@ export function CapabilityList({ state, store, visible, agents }: {
 
   const grid = state.listView === 'grid'
   if (state.filter.scope !== 'dsh') {
-    return <CardColumn items={visible} agents={agents} store={store} bridge={bridge} grid={grid} compact={false} />
+        return <CardColumn items={visible} agents={agents} store={store} bridge={bridge} grid={grid} compact={false} pending={state.pending} filter={state.filter} />
   }
 
   const parts = partitionReach(visible)
@@ -99,7 +99,7 @@ export function CapabilityList({ state, store, visible, agents }: {
   if (parts.global.length === 0) {
     return (
       <BandList bandId="mcp:agent" items={parts.agent} bands={bands}>
-        {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={grid} compact={false} />}
+        {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={grid} compact={false} pending={state.pending} filter={state.filter} />}
       </BandList>
     )
   }
@@ -134,7 +134,7 @@ export function CapabilityList({ state, store, visible, agents }: {
           </div>
         ) : (
           <BandList bandId="mcp:agent" items={parts.agent} bands={bands}>
-            {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={grid} compact={false} />}
+            {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={grid} compact={false} pending={state.pending} filter={state.filter} />}
           </BandList>
         )}
       </section>
@@ -149,7 +149,7 @@ export function CapabilityList({ state, store, visible, agents }: {
           </span>
         </div>
         <BandList bandId="mcp:global" items={parts.global} bands={bands}>
-          {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={false} compact />}
+          {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={false} compact pending={state.pending} filter={state.filter} />}
         </BandList>
       </section>
     </div>
@@ -188,7 +188,7 @@ function SkillBands({ parts, state, store, agents, bridge, grid, bands }: {
           </div>
         ) : (
           <BandList bandId="skill:catalog" items={listed} bands={bands}>
-            {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={false} compact />}
+            {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={false} compact pending={state.pending} filter={state.filter} />}
           </BandList>
         )}
       </section>
@@ -216,7 +216,7 @@ function SkillBands({ parts, state, store, agents, bridge, grid, bands }: {
           </div>
         ) : (
           <BandList bandId="skill:agent" items={parts.agent} bands={bands}>
-            {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={grid} compact={false} />}
+            {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={grid} compact={false} pending={state.pending} filter={state.filter} />}
           </BandList>
         )}
       </section>
@@ -233,7 +233,7 @@ function SkillBands({ parts, state, store, agents, bridge, grid, bands }: {
             </span>
           </div>
           <BandList bandId="skill:global" items={parts.global} bands={bands}>
-            {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={false} compact />}
+            {shown => <CardColumn items={shown} agents={agents} store={store} bridge={bridge} grid={false} compact pending={state.pending} filter={state.filter} />}
           </BandList>
         </section>
       )}
@@ -277,13 +277,15 @@ function BandToggle({ expanded, label, onClick }: {
 }
 
 /** The card stack, full cards or the compact global index. */
-function CardColumn({ items, agents, store, bridge, grid, compact }: {
+function CardColumn({ items, agents, store, bridge, grid, compact, pending, filter }: {
   items: CapabilityItem[]
   agents: AgentView[]
   store: HubStore
   bridge: boolean
   grid: boolean
   compact: boolean
+  pending: ReadonlySet<string>
+  filter: ViewFilter
 }): ReactNode {
   const className = compact ? 'ch-cards ch-dense' : grid ? 'ch-cards ch-grid' : 'ch-cards'
   return (
@@ -296,6 +298,8 @@ function CardColumn({ items, agents, store, bridge, grid, compact }: {
           store={store}
           bridgeMissing={bridge}
           compact={compact}
+          pending={pending.has(item.key)}
+          filter={filter}
         />
       ))}
     </div>

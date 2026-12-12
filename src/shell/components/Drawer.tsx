@@ -4,15 +4,15 @@
  * from the Host snapshot.
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import type { AgentView, CapabilityItem, McpDraftInput, McpEditDraft, SkillContentView } from '../../shared/types.js'
+import type { AgentView, CapabilityItem, McpDraftInput, McpEditDraft, SkillContentView, SkillPlace } from '../../shared/types.js'
 import { skillCatalogNote } from '../../shared/filter.js'
 import { Icon } from '../icons.js'
 import { copyText, useFocusTrap, usePresence } from '../hooks.js'
 import type { HubState, HubStore } from '../store.js'
 import { selectSelected } from '../store.js'
 import {
-  agentsById, diagnostic, DSH_ONLY_HINT, inDsh, READ_ONLY_HINT, sourceText,
-  statusLabel, targetId, updatedText,
+  agentsById, canRemoveFrom, canUninstall, diagnostic, DSH_ONLY_HINT, inDsh, READ_ONLY_HINT, skillPathsFor,
+  sourceText, statusLabel, targetId, uninstallBlockedReason, updatedText,
 } from '../view.js'
 import { Avatar, Section, StatusBadge } from './common.js'
 import { PathLine, SkillDoc } from './SkillDoc.js'
@@ -180,10 +180,19 @@ function ScopeRow({ agent, item, pending, store }: {
   store: HubStore
 }): ReactNode {
   const on = item.installedScopes.includes(agent.id)
-  const writable = agent.id === 'dsh' && agent.writable && !pending
+  const skill = item.kind === 'skill'
+  const externalUninstall = skill && agent.id !== 'dsh' && on && !pending && canRemoveFrom(item, agent.id)
+  const dshWrite = agent.id === 'dsh' && agent.writable && !pending && (!on || !skill || item.managed.canRemove)
+  const writable = dshWrite || externalUninstall
   const label = agent.id === 'dsh'
-    ? (on ? `从 ${agent.name} 卸载` : `安装到 ${agent.name}`)
-    : READ_ONLY_HINT
+    ? (on
+      ? (skill && !item.managed.canRemove ? uninstallBlockedReason(item) : `从 ${agent.name} 卸载`)
+      : `安装到 ${agent.name}`)
+    : externalUninstall
+      ? `从 ${agent.name} 卸载`
+      : on && skill
+        ? '项目里的 Skill 不能卸载'
+        : READ_ONLY_HINT
   return (
     <div className="ch-matrix-row">
       <i className="ch-dot" style={{ '--ch-agent': agent.color } as CSSProperties} />
@@ -201,7 +210,7 @@ function ScopeRow({ agent, item, pending, store }: {
         title={label}
         onClick={() => {
           if (!writable) return
-          if (on) store.openUninstall(item.key)
+          if (on) store.openUninstall(item.key, agent.id === 'dsh' ? undefined : agent.id)
           else void store.installKey(item.key)
         }}
       >
@@ -239,7 +248,11 @@ function StatusNotes({ item, installed, ownerName }: {
       {!installed ? (
         <div className="ch-impact">
           <Icon name="info" />
-          <div>这项能力当前只在 {ownerName ?? item.sourceLabel} 中安装。{DSH_ONLY_HINT}。</div>
+          <div>
+            {item.kind === 'skill'
+              ? `这项能力当前只在 ${ownerName ?? item.sourceLabel} 中安装。可以卸载这一份 Skill；该 Agent 的 MCP 配置仍只读。`
+              : `这项能力当前只在 ${ownerName ?? item.sourceLabel} 中安装。${DSH_ONLY_HINT}。`}
+          </div>
         </div>
       ) : null}
     </>
@@ -263,16 +276,22 @@ function catalogSentence(item: CapabilityItem, note: { listed: boolean; label?: 
   }
 }
 
-/** Skill overview: what it does, who can call it, then the quiet facts. */
-function SkillOverview({ item, ownerName, onCopy }: {
+/** Skill overview: what it does, who can call it, then this agent's own path. */
+function SkillOverview({ item, place, places, ownerName, showCatalog, onCopy }: {
   item: CapabilityItem
+  place: SkillPlace
+  places: SkillPlace[]
   ownerName?: string
+  /** DSH catalog notes apply only while the DSH copy is the one on screen. */
+  showCatalog: boolean
   onCopy: (text: string) => void
 }): ReactNode {
-  const catalog = skillCatalogNote(item)
+  const facts = place.skill ?? item.skill
+  const catalog = showCatalog ? skillCatalogNote(item) : undefined
   const hint = catalog === undefined ? undefined : catalogSentence(item, catalog)
-  const modelOn = item.skill?.modelInvocable === true
-  const userOn = item.skill?.userInvocable === true
+  const modelOn = facts?.modelInvocable === true
+  const userOn = facts?.userInvocable === true
+  const several = places.length > 1
   return (
     <>
       <div className="ch-read">
@@ -291,13 +310,18 @@ function SkillOverview({ item, ownerName, onCopy }: {
         <dl className="ch-kv ch-facts">
           <Kv term="标识"><span className="ch-mono">{item.key}</span></Kv>
           <Kv term="来源">
-            {item.sourceLabel || item.source || '—'}
-            {ownerName !== undefined ? ` · ${ownerName}` : ''}
+            {several ? places.map(entry => entry.sourceLabel).join(' · ') : (place.sourceLabel || place.source || '—')}
+            {!several && ownerName !== undefined ? ` · ${ownerName}` : ''}
           </Kv>
           <Kv term="最近更新">{updatedText(item)}</Kv>
         </dl>
       </div>
-      {item.target.length > 0 ? <PathLine path={item.target} onCopy={() => onCopy(item.target)} /> : null}
+      {places.map(entry => entry.target.length === 0 ? null : (
+        <div key={entry.agent}>
+          {several ? <p className="ch-faint" style={{ fontSize: 11.5, margin: '12px 0 0' }}>{entry.sourceLabel}</p> : null}
+          <PathLine path={entry.target} onCopy={() => onCopy(entry.target)} />
+        </div>
+      ))}
       <StatusNotes item={item} installed={inDsh(item)} {...(ownerName === undefined ? {} : { ownerName })} />
     </>
   )
@@ -321,6 +345,9 @@ export function Drawer({ state, store, width = 468 }: {
   const skill = item?.kind === 'skill'
   const tab = skill && state.drawerTab === 'tools' ? 'overview' : state.drawerTab
   const name = item?.name
+  const places = skill && item !== undefined ? skillPathsFor(item, state.filter) : []
+  const place = places[0]
+  const contentAgent = place !== undefined && place.agent !== 'dsh' ? place.agent : undefined
 
   useEffect(() => {
     setContent(null)
@@ -332,12 +359,15 @@ export function Drawer({ state, store, width = 468 }: {
     let active = true
     setContent(null)
     setContentError(null)
-    void store.skillContent(item.name).then(
+    const pendingContent = contentAgent === undefined
+      ? store.skillContent(item.name)
+      : store.skillContent(item.name, contentAgent)
+    void pendingContent.then(
       (value) => { if (active) setContent(value) },
       (error: unknown) => { if (active) setContentError(error instanceof Error ? error.message : '读取定义失败') },
     )
     return () => { active = false }
-  }, [item, tab, store])
+  }, [item, tab, store, contentAgent])
 
   if (!mounted || item === undefined) return null
 
@@ -346,7 +376,12 @@ export function Drawer({ state, store, width = 468 }: {
   const installed = inDsh(item)
   const pending = state.pending.has(item.key)
   const totalTools = item.toolCount ?? item.tools.length
-  const agentForOwner = byId.get(item.owner)
+  const agentForOwner = byId.get(place?.agent ?? item.owner)
+  const headerSource = place === undefined
+    ? sourceText(item)
+    : places.length === 1
+      ? place.sourceLabel
+      : places.map(entry => entry.sourceLabel).join(' · ')
 
   const copy = (text: string): void => {
     void copyText(text).then(ok => store.toast(ok ? '已复制到剪贴板' : '复制失败，请手动选择', ok ? 'ok' : 'error'))
@@ -387,7 +422,7 @@ export function Drawer({ state, store, width = 468 }: {
               <h2>{item.name}</h2>
               <StatusBadge item={item} />
             </div>
-            <div className="ch-sub">{skill ? 'Skill' : 'MCP 服务器'} · {sourceText(item)}</div>
+            <div className="ch-sub">{skill ? 'Skill' : 'MCP 服务器'} · {headerSource}</div>
           </div>
           <button
             type="button"
@@ -415,9 +450,12 @@ export function Drawer({ state, store, width = 468 }: {
       </div>
       <div className="ch-drawer-body">
         {tab === 'overview' ? (
-          skill ? (
+          skill && place !== undefined ? (
             <SkillOverview
               item={item}
+              place={place}
+              places={places}
+              showCatalog={place.agent === 'dsh'}
               onCopy={copy}
               {...(agentForOwner === undefined ? {} : { ownerName: agentForOwner.name })}
             />
@@ -508,7 +546,7 @@ export function Drawer({ state, store, width = 468 }: {
         {tab === 'scope' ? (
           <Section title="安装位置">
             <p className="ch-scope-lead">
-              同名能力在每个 Agent 里各自生效。只有 DeepSeek Harness 可以在这里安装或卸载，其它 Agent 只展示本机已有的安装。
+              同名能力在每个 Agent 里各自生效。安装只写入 DeepSeek Harness。Skill 可以从已安装的 Agent 卸载，DSH Bundled 除外；其它 Agent 的 MCP 配置只读。
             </p>
             {matrix}
           </Section>
@@ -558,8 +596,8 @@ export function Drawer({ state, store, width = 468 }: {
         <button
           type="button"
           className="ch-btn ch-danger"
-          disabled={!item.managed.canRemove || !installed || pending}
-          title={item.managed.canRemove ? '卸载' : DSH_ONLY_HINT}
+          disabled={!canUninstall(item) || pending}
+          title={canUninstall(item) ? '卸载' : uninstallBlockedReason(item)}
           onClick={() => store.openUninstall(item.key)}
         >
           <Icon name="trash" />

@@ -142,6 +142,16 @@ export function parseMcpDraftInput(value: unknown): McpDraftInput {
   }
 }
 
+/**
+ * Longest skill `description` accepted on an install request.
+ *
+ * MCP blurbs stay short. Skill frontmatter follows the Agent Skills spec (up to
+ * 1024 characters) and real skills often sit near that ceiling, so a 512 cap
+ * rejects an import before any file is copied. The copied `SKILL.md` is the
+ * source of truth; this only bounds the echoed request field.
+ */
+export const MAX_SKILL_DESCRIPTION = 4096
+
 /** Read an optional kebab-case skill name; blank means "use the frontmatter name". */
 function readOptionalSkillName(value: unknown): string | undefined {
   const name = readOptionalString(value, 'name', 64)?.trim()
@@ -165,7 +175,7 @@ export function parseSkillInstallInput(value: unknown): SkillInstallInput {
   }
   const path = readString(source.value, 'source.value', 4096).trim()
   if (path.length === 0) throw new InputError('source.value is required')
-  const description = readOptionalString(raw.description, 'description', 512)
+  const description = readOptionalString(raw.description, 'description', MAX_SKILL_DESCRIPTION)
   return {
     ...(name === undefined ? {} : { name }),
     source: { kind, value: path },

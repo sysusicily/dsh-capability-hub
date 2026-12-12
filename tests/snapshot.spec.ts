@@ -61,6 +61,7 @@ function builder(scan: ExternalScan, options: { mcpItems?: CapabilityItem[]; ski
     scanner: { scan: async () => scan },
     agentContext: { home: '/home/u', agentsHome: '/home/u/.agents', cwd: '/repo', extra: {} },
     activity,
+    trash: { list: async () => [], problems: () => [] },
     profilePatchPath: '/profile/cordis.patch.yml',
   }
   return new SnapshotBuilder(deps as never)
@@ -95,6 +96,11 @@ describe('SnapshotBuilder', () => {
     const review = snapshot.items.find(entry => entry.key === 'skill:review')
     expect(review?.owner).toBe('dsh')
     expect(review?.installedScopes).toEqual(['dsh', 'cursor'])
+    expect(review?.target).toBe('/skills/x')
+    expect(review?.skillPlaces).toEqual([
+      expect.objectContaining({ agent: 'dsh', target: '/skills/x' }),
+      expect.objectContaining({ agent: 'cursor', target: '/home/u/.cursor/skills/review/SKILL.md' }),
+    ])
     expect(snapshot.bridgeMissingCount).toBe(0)
   })
 
@@ -135,11 +141,29 @@ describe('SnapshotBuilder', () => {
 
     const helper = snapshot.items.find(entry => entry.key === 'skill:helper')
     expect(helper?.description).toBe('未提供描述')
-    expect(helper?.managed.canRemove).toBe(false)
+    expect(helper?.managed.canRemove).toBe(true)
+    expect(helper?.removableScopes).toEqual(['opencode'])
     expect(helper?.skill?.source).toBe('external')
     expect(snapshot.bridgeMissingCount).toBe(2)
     expect(snapshot.agents.find(agent => agent.id === 'claude')?.available).toBe(true)
     expect(snapshot.agents.find(agent => agent.id === 'cursor')?.available).toBe(false)
+  })
+
+  it('keeps a project skill of another agent read-only', async () => {
+    const snapshot = await builder(externalScan({
+      skills: [{
+        agent: 'claude',
+        skill: {
+          name: 'local', description: '', path: '/repo/.claude/skills/local/SKILL.md',
+          source: 'directory', modelInvocable: true, userInvocable: true, bodyExcerpt: '',
+          mtime: 1, root: '/repo/.claude/skills',
+        },
+      }],
+    })).build()
+    const local = snapshot.items.find(entry => entry.key === 'skill:local')
+    expect(local?.managed.canRemove).toBe(false)
+    expect(local?.removableScopes).toEqual([])
+    expect(local?.managed.readOnlyReason).toBe('project')
   })
 
   it('folds duplicates contributed by two external agents without losing scopes', async () => {
@@ -168,7 +192,14 @@ describe('SnapshotBuilder', () => {
 
     expect(snapshot.items).toHaveLength(2)
     expect(snapshot.items.find(entry => entry.key === 'mcp:same')?.installedScopes).toEqual(['claude', 'cursor'])
-    expect(snapshot.items.find(entry => entry.key === 'skill:dup')?.installedScopes).toEqual(['claude', 'cursor'])
+    expect(snapshot.items.find(entry => entry.key === 'mcp:same')?.skillPlaces).toBeUndefined()
+    const dup = snapshot.items.find(entry => entry.key === 'skill:dup')
+    expect(dup?.installedScopes).toEqual(['claude', 'cursor'])
+    expect(dup?.target).toBe('/a')
+    expect(dup?.skillPlaces?.map(place => [place.agent, place.target])).toEqual([
+      ['claude', '/a'],
+      ['cursor', '/b'],
+    ])
   })
 
   it('deduplicates warnings and keeps an empty snapshot stable', async () => {

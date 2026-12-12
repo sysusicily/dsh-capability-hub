@@ -5,7 +5,7 @@ import type { CSSProperties, MouseEvent, ReactNode } from 'react'
 import type { AgentView, CapabilityItem } from '../../shared/types.js'
 import { skillCatalogNote } from '../../shared/filter.js'
 import { Icon } from '../icons.js'
-import { colorFor, initialOf, READ_ONLY_HINT, statusLabel, statusTone } from '../view.js'
+import { canRemoveFrom, colorFor, initialOf, READ_ONLY_HINT, statusLabel, statusTone, uninstallBlockedReason } from '../view.js'
 import type { HubStore } from '../store.js'
 
 /** The deterministic square/tile avatar. */
@@ -52,15 +52,17 @@ const VISIBLE_SCOPE_CHIPS = 4
 
 /**
  * Where this capability is installed.
- * Uninstalled third-party agents are omitted: a plus for each of them reads as
- * noise, and those rows are read-only anyway. A missing DSH install stays as
- * one `+ DSH` chip, the only write the page can offer.
+ * Uninstalled third-party agents are omitted. A missing DSH install stays as
+ * one `+ DSH` chip. An installed skill chip uninstalls that agent's copy;
+ * MCP chips stay read-only.
  */
-export function ScopeChips({ item, agents, store, disabled }: {
+export function ScopeChips({ item, agents, store, disabled, busy = false }: {
   item: CapabilityItem
   agents: AgentView[]
   store: HubStore
   disabled?: boolean
+  /** An install into DSH is already in flight for this item. */
+  busy?: boolean
 }): ReactNode {
   const stop = (event: MouseEvent): void => {
     event.preventDefault()
@@ -68,15 +70,20 @@ export function ScopeChips({ item, agents, store, disabled }: {
   }
   const dsh = agents.find(agent => agent.id === 'dsh')
   const dshInstalled = dsh !== undefined && item.installedScopes.includes('dsh')
-  const dshWritable = dsh !== undefined && dsh.writable && !(disabled ?? false)
+  const dshLocked = item.kind === 'skill' && dshInstalled && !item.managed.canRemove
+  const dshWritable = dsh !== undefined && dsh.writable && !(disabled ?? false) && !busy && !dshLocked
   const others = agents.filter(agent => agent.id !== 'dsh' && item.installedScopes.includes(agent.id))
   const overflow = others.length > VISIBLE_SCOPE_CHIPS ? others.slice(VISIBLE_SCOPE_CHIPS) : []
   const shown = overflow.length > 0 ? others.slice(0, VISIBLE_SCOPE_CHIPS) : others
   const dshLabel = dsh === undefined
     ? ''
-    : dshInstalled
-      ? `从 ${dsh.name} 卸载`
-      : `安装到 ${dsh.name}`
+    : dshLocked
+      ? uninstallBlockedReason(item)
+      : busy
+        ? `正在把 ${item.name} 引入 ${dsh.name}`
+        : dshInstalled
+          ? `从 ${dsh.name} 卸载`
+          : `安装到 ${dsh.name}`
 
   return (
     <div className="ch-scopeline" aria-label="安装范围">
@@ -98,16 +105,26 @@ export function ScopeChips({ item, agents, store, disabled }: {
         </button>
       ) : null}
       {shown.map((agent) => {
-        const label = `${agent.name}已安装。${READ_ONLY_HINT}`
+        const skillCopy = item.kind === 'skill' && canRemoveFrom(item, agent.id)
+        const label = skillCopy
+          ? `从 ${agent.name} 卸载`
+          : item.kind === 'skill'
+            ? '项目里的 Skill 不能卸载'
+            : `${agent.name}已安装。${READ_ONLY_HINT}`
         return (
           <button
             key={agent.id}
             type="button"
             className="ch-chip ext"
             style={{ '--ch-agent': agent.color, color: agent.color, borderColor: agent.color } as CSSProperties}
-            disabled
+            disabled={!skillCopy || (disabled ?? false)}
             title={label}
             aria-label={label}
+            onClick={(event) => {
+              stop(event)
+              if (!skillCopy || (disabled ?? false)) return
+              store.openUninstall(item.key, agent.id)
+            }}
           >
             {agent.short}
           </button>

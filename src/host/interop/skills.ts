@@ -6,7 +6,8 @@ import { readdir, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import { isSkillName, normalizeSkillKey } from '../../shared/keys.js'
-import { assertInside, listDirectory, MAX_SKILL_BYTES, mtimeOf, readFileIfPresent } from '../util.js'
+import type { SkillContentView } from '../../shared/types.js'
+import { assertInside, listDirectory, MAX_SKILL_BYTES, mtimeOf, readFileIfPresent, SKILL_CONTENT_LIMIT } from '../util.js'
 
 /** One skill found on disk. */
 export interface ScannedSkill {
@@ -70,6 +71,29 @@ export function parseSkillDocument(text: string): SkillDocument {
     userInvocable: userInvocable !== false,
     body: match[2] ?? '',
     frontmatter,
+  }
+}
+
+/**
+ * Turn a skill file into the bounded definition the drawer shows.
+ * @param name - skill name.
+ * @param path - file that was read.
+ * @param text - file contents.
+ * @returns frontmatter plus a truncated body.
+ */
+export function formatSkillContent(name: string, path: string, text: string): SkillContentView {
+  const limited = text.slice(0, MAX_SKILL_BYTES)
+  const document = parseSkillDocument(limited)
+  const truncated = document.body.length > SKILL_CONTENT_LIMIT || text.length > MAX_SKILL_BYTES
+  const markdown = `---\n${Object.entries(document.frontmatter)
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+    .join('\n')}\n---\n\n${document.body.slice(0, SKILL_CONTENT_LIMIT)}`
+  return {
+    name,
+    description: document.description ?? bodyExcerpt(document.body),
+    markdown,
+    truncated,
+    path,
   }
 }
 

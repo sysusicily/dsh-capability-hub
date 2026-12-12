@@ -50,6 +50,15 @@ export interface ManagedInfo {
     /** Why the item is read-only: `bundle-or-inherited`, `manager-config`, `external`, ... */
     readOnlyReason?: string;
 }
+/** One agent's own copy of a skill. Folding keeps these so each view shows its path. */
+export interface SkillPlace {
+    agent: AgentId;
+    source: string;
+    sourceLabel: string;
+    /** Instruction file for this copy. */
+    target: string;
+    skill?: SkillView;
+}
 /** Extra facts only skills carry. */
 export interface SkillView {
     /** `SKILL.md` path, or the flat `.md` file. */
@@ -96,8 +105,20 @@ export interface CapabilityItem {
     needsCredential: boolean;
     /** Every agent known to install this capability. */
     installedScopes: AgentId[];
+    /**
+     * Agents whose copy may be uninstalled. User-level skills and the global
+     * `~/.agents` library are listed; project copies are omitted. Absent on
+     * older snapshots, where `managed.canRemove` still decides.
+     */
+    removableScopes?: AgentId[];
     updatedAt?: number;
     skill?: SkillView;
+    /**
+     * Per-agent copies of a skill. Present when the same skill exists in more
+     * than one agent. `source` and `target` stay with the owner (DSH wins); the
+     * drawer uses the place that matches the agent currently in view.
+     */
+    skillPlaces?: SkillPlace[];
     managed: ManagedInfo;
     error?: {
         message: string;
@@ -116,6 +137,16 @@ export interface ActivityEntry {
     /** Whether an undo was offered for this operation. */
     undoable: boolean;
 }
+/** One uninstalled skill or MCP the recycle bin can restore. Payloads stay on the Host. */
+export interface TrashItem {
+    id: string;
+    kind: CapabilityKind;
+    name: string;
+    /** Milliseconds since epoch. */
+    removedAt: number;
+    /** Where it was removed from, such as `DSH · User` or `Claude Code`. */
+    origin: string;
+}
 /** The whole page state in one immutable value. */
 export interface HubSnapshot {
     /** Stable content hash; the watch stream yields only when it changes. */
@@ -124,6 +155,8 @@ export interface HubSnapshot {
     agents: AgentView[];
     items: CapabilityItem[];
     activity: ActivityEntry[];
+    /** Uninstalled skills and MCP servers that can still be restored. */
+    trash: TrashItem[];
     /** How many external capabilities DSH does not have. */
     bridgeMissingCount: number;
     /** Parse / read problems that did not stop the snapshot. */

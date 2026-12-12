@@ -52,6 +52,27 @@ export declare function writeFileAtomic(file: string, data: string): Promise<voi
  */
 export declare function exists(file: string): Promise<boolean>;
 /**
+ * Move a file or directory. A cross-device rename is copied, then the source is removed.
+ * @param from - current path.
+ * @param to - destination path.
+ */
+export declare function movePath(from: string, to: string): Promise<void>;
+/**
+ * Whether `target` is one file or directory directly inside `root`.
+ * @param root - allowed parent.
+ * @param target - candidate child.
+ * @returns true when the relative path is a single segment.
+ */
+export declare function isDirectChild(root: string, target: string): boolean;
+/**
+ * Move one skill path into a timestamped trash directory.
+ * @param trashRoot - directory that holds removed skills.
+ * @param name - skill name, used only in the trash entry name.
+ * @param target - file or directory to move.
+ * @returns the trash path.
+ */
+export declare function moveIntoTrash(trashRoot: string, name: string, target: string): Promise<string>;
+/**
  * List one directory, returning an empty list when it does not exist.
  * @param directory - path to list.
  * @returns entries with their types.
@@ -67,15 +88,24 @@ export declare function listDirectory(directory: string): Promise<Array<{
  * @returns an absolute path.
  */
 export declare function expandHome(value: string, home: string): string;
-/** Serial executor for filesystem mutations. */
+/**
+ * Serial executor for filesystem mutations.
+ * A call made from inside the running task joins that task. Import and catalog
+ * installs already hold the queue, then call `skills.install` / `mcp.install`,
+ * which take it again; waiting for the outer task there never finishes.
+ */
 export declare class SerialQueue {
     private tail;
+    /** How many tasks on this queue are currently inside `run`. */
+    private depth;
     /**
      * Run one task after every previously queued task settled.
      * @param task - work to run.
      * @returns the task's result.
      */
     run<T>(task: () => Promise<T>): Promise<T>;
+    /** Run `task` as part of the queue turn that is already in progress. */
+    private enter;
 }
 /**
  * Read a file's modification time.

@@ -6,13 +6,14 @@
 import {
   useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode,
 } from 'react'
-import type { CatalogItem, ParsedMcpPreview, SkillSourceInput } from '../../shared/types.js'
+import type { AgentView, CapabilityItem, CatalogItem, ParsedMcpPreview, SkillSourceInput } from '../../shared/types.js'
+import { capabilityReach } from '../../shared/filter.js'
 import { isSkillArchiveName, MAX_SKILL_ARCHIVE_BYTES, SKILL_ARCHIVE_EXTENSIONS } from '../../shared/limits.js'
 import { Icon } from '../icons.js'
 import { useFocusTrap, usePresence } from '../hooks.js'
 import type { HubState, HubStore, InstallTab, ModalState } from '../store.js'
 import { errorText, INSTALL_TABS } from '../store.js'
-import { colorFor, DSH_ONLY_HINT, inDsh, initialOf } from '../view.js'
+import { colorFor, DSH_ONLY_HINT, inDsh, initialOf, uninstallTarget } from '../view.js'
 
 /** Copy hint per install tab. */
 const HINTS: Record<HubState['installTab'], string> = {
@@ -597,36 +598,91 @@ function InstallDialog({ state, store }: { state: HubState; store: HubStore }): 
   )
 }
 
+/** Join agent names the way a sentence would: A、B 和 C. */
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? ''
+  if (names.length === 2) return `${names[0]} 和 ${names[1]}`
+  return `${names.slice(0, -1).join('、')} 和 ${names[names.length - 1]}`
+}
+
+/**
+ * Yellow impact note. Name the other copies that stay, and mention tools only
+ * when this server actually exposes some in DeepSeek Harness.
+ */
+function uninstallImpact(item: CapabilityItem, agents: readonly AgentView[], external: boolean, agentName: string): string {
+  if (item.kind === 'skill' && capabilityReach(item) === 'global') {
+    const readers = item.installedScopes
+      .filter(id => id !== 'dsh')
+      .map(id => agents.find(agent => agent.id === id)?.name ?? id)
+    const shared = readers.length === 0
+      ? '还在读取这个目录的 Agent 也会一起失去它。'
+      : `${joinNames(readers)} 读取的是同一份文件，卸载后也会一起消失。`
+    return `不在 DeepSeek Harness 的技能目录中。文件在所有 Agent 共用的 ~/.agents/skills。${shared}`
+  }
+  if (external) {
+    return `会从 ${agentName} 的 Skill 目录移入回收站。MCP 配置和其它 Agent 的同名 Skill 不会改动。`
+  }
+  const others = item.installedScopes
+    .filter(id => id !== 'dsh')
+    .map(id => agents.find(agent => agent.id === id)?.name ?? id)
+  const noun = item.kind === 'skill' ? 'Skill' : '配置'
+  const tools = item.kind === 'mcp' && item.toolCountKnown ? (item.toolCount ?? item.tools.length) : 0
+  const toolNote = tools > 0 ? `它在 DeepSeek Harness 里提供的 ${tools} 个工具会一起消失。` : ''
+  if (others.length === 0) {
+    return `目前只安装在 DeepSeek Harness。这次只移除这一份${noun}。${toolNote}`
+  }
+  const kept = others.length === 1 ? `${others[0]} 的${noun}会保留` : `${joinNames(others)} 的${noun}都会保留`
+  return `同时还安装在 ${joinNames(others)}。这次只移除 DeepSeek Harness 的${noun}，${kept}。${toolNote}`
+}
+
 /** Uninstall confirmation. */
 function UninstallDialog({ state, store }: { state: HubState; store: HubStore }): ReactNode {
   const modal = state.modal
   const key = modal?.kind === 'uninstall' ? modal.key : ''
+  const requested = modal?.kind === 'uninstall' ? modal.agent : undefined
   const item = state.snapshot?.items.find(candidate => candidate.key === key)
   const [busy, setBusy] = useState(false)
-  const uses = item?.installedScopes.length ?? 0
   const pending = item === undefined ? false : state.pending.has(item.key)
+  const target = item === undefined ? 'dsh' : uninstallTarget(item, requested)
+  const agentName = state.snapshot?.agents.find(agent => agent.id === target)?.name ?? target
+  const externalSkill = item?.kind === 'skill' && target !== 'dsh'
+  const globalSkill = item?.kind === 'skill' && capabilityReach(item) === 'global'
 
   return (
     <>
       <div className="ch-modal-head">
         <h2>卸载 {item?.name ?? '能力'}</h2>
-        <p>此操作只移除 DeepSeek Harness 中的这一份配置。</p>
+        <p>
+          {globalSkill
+            ? '此操作移除所有 Agent 共用的这一份技能文件。'
+            : externalSkill
+              ? `此操作只移除 ${agentName} 中的这一份技能文件。`
+              : item?.kind === 'skill'
+                ? '此操作只移除 DeepSeek Harness 中的这一份技能文件。'
+                : '此操作只移除 DeepSeek Harness 中的这一份配置。'}
+        </p>
       </div>
       <div className="ch-modal-body">
         <div className="ch-impact">
           <Icon name="alert" />
           <div>
-            影响预览：<b>{item?.name ?? ''}</b> 当前在 {uses} 个 Agent 中安装。卸载后，
-            {item?.kind === 'mcp' ? ` ${item.tools.length} 个工具` : '该 Skill'} 将不再出现在 DeepSeek Harness 中；
-            其它 Agent 不受影响。
+            {item === undefined
+              ? '未找到这项能力，无法预览影响。'
+              : uninstallImpact(item, state.snapshot?.agents ?? [], externalSkill, agentName)}
           </div>
         </div>
         <div className="ch-doc">
-          <p>配置备份会在操作记录中保留，可在 5 秒内点提示条「撤销」恢复。</p>
+          <p>
+            {item?.kind === 'skill'
+              ? '文件会移入回收站。可在 5 秒内点提示条「撤销」，之后仍可从回收站恢复。'
+              : '配置会记入回收站。可在 5 秒内点提示条「撤销」，之后仍可从回收站恢复。'}
+          </p>
         </div>
       </div>
       <div className="ch-modal-foot">
-        <span className="ch-hint">{DSH_ONLY_HINT}</span>
+        <span className="ch-hint">{globalSkill
+          ? '移走的是共享目录里的文件，不是 DeepSeek Harness 的单独副本'
+          : externalSkill ? '只移除这一份 Skill，不改 MCP 配置' : DSH_ONLY_HINT}</span>
         <button type="button" className="ch-btn" onClick={() => store.closeModal()}>取消</button>
         <button
           type="button"
@@ -639,6 +695,63 @@ function UninstallDialog({ state, store }: { state: HubState; store: HubStore })
         >
           确认卸载
         </button>
+      </div>
+    </>
+  )
+}
+
+/** Recycle bin: restore or permanently delete an uninstalled skill or MCP server. */
+function TrashDialog({ state, store }: { state: HubState; store: HubStore }): ReactNode {
+  const items = [...(state.snapshot?.trash ?? [])].sort((left, right) => right.removedAt - left.removedAt)
+  return (
+    <>
+      <div className="ch-modal-head">
+        <h2>回收站</h2>
+        <p>卸载的 Skill 和 MCP 会留在这里，可以恢复到原来的位置。</p>
+      </div>
+      <div className="ch-modal-body">
+        {items.length === 0 ? (
+          <div className="ch-empty" style={{ padding: 30 }}>
+            <div className="ch-em-ico"><Icon name="trash" /></div>
+            <h3>回收站是空的</h3>
+            <p>卸载 Skill 或 MCP 之后，可以从这里找回。</p>
+          </div>
+        ) : items.map(item => {
+          const pending = state.pending.has(`trash:${item.id}`)
+          const when = new Date(item.removedAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+          return (
+            <div className="ch-tool-row" key={item.id}>
+              <code>{item.kind === 'skill' ? 'Skill' : 'MCP'}</code>
+              <span style={{ flex: 1 }}>
+                <b style={{ color: 'var(--ch-ink)', fontWeight: 600 }}>{item.name}</b>
+                <br />
+                {item.origin} · {when}
+              </span>
+              <div className="ch-trash-actions">
+                <button
+                  type="button"
+                  className="ch-btn ch-sm"
+                  disabled={pending}
+                  onClick={() => { void store.restoreTrash(item.id) }}
+                >
+                  恢复
+                </button>
+                <button
+                  type="button"
+                  className="ch-btn ch-sm ch-danger"
+                  disabled={pending}
+                  onClick={() => { void store.discardTrash(item.id) }}
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      <div className="ch-modal-foot">
+        <span className="ch-hint">恢复到卸载前的位置；原位置已有同名文件时会拒绝恢复</span>
+        <button type="button" className="ch-btn ch-primary" onClick={() => store.closeModal()}>关闭</button>
       </div>
     </>
   )
@@ -704,11 +817,11 @@ function IntegrationDialog({ state, store }: { state: HubState; store: HubStore 
               Skill：从用户目录、项目目录与随包目录分层发现；停用状态记录在
               {' '}<code>$DSH_HOME/capability-hub/disabled.json</code>，不删除文件。
             </li>
-            <li>其它 Agent：只读解析各自的 MCP 配置与 Skill 目录，不启动进程、不写回。</li>
+            <li>其它 Agent：MCP 配置只读解析，不启动进程、不写回。Skill 可以卸载到回收站，DSH Bundled 除外。</li>
           </ul>
           <h3>dsh-only 边界</h3>
           <ul>
-            <li>页面只写入 DeepSeek Harness；第三方 scope chip、目标选择与「安装到其它 Agent」保留位置但禁用。</li>
+            <li>安装只写入 DeepSeek Harness。「安装到其它 Agent」仍然禁用。Skill 可以从已安装的 Agent 卸载，DSH Bundled 不能卸载。</li>
             <li>把第三方能力引入 DSH 只复制配置结构，凭据改为 <code>{'${credential:REF}'}</code> 占位符。</li>
             <li>敏感字段读取时掩码，导出与 Remote 快照不包含明文。</li>
           </ul>
@@ -733,6 +846,7 @@ function ModalBody({ modal, state, store }: {
   if (modal.kind === 'install') return <InstallDialog state={state} store={store} />
   if (modal.kind === 'uninstall') return <UninstallDialog state={state} store={store} />
   if (modal.kind === 'activity') return <ActivityDialog state={state} store={store} />
+  if (modal.kind === 'trash') return <TrashDialog state={state} store={store} />
   return <IntegrationDialog state={state} store={store} />
 }
 
@@ -754,7 +868,9 @@ export function DialogHost({ state, store }: { state: HubState; store: HubStore 
   if (!mounted || shown === null) return null
   const label = shown.kind === 'install'
     ? '安装能力'
-    : shown.kind === 'uninstall' ? '卸载能力' : shown.kind === 'activity' ? '操作记录' : '集成说明'
+    : shown.kind === 'uninstall' ? '卸载能力'
+      : shown.kind === 'activity' ? '操作记录'
+        : shown.kind === 'trash' ? '回收站' : '集成说明'
 
   return (
     <div className={modal !== null ? 'ch-modal-wrap show' : 'ch-modal-wrap'} aria-hidden={modal === null}>

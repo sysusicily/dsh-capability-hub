@@ -1,11 +1,12 @@
 /**
- * Read-only agent definitions. Each entry names the MCP configuration files and
- * Skill roots this Hub reads for one third-party agent. Nothing here is ever
- * written: the `writable` flag exists so a future UI can keep the distinction
- * explicit.
+ * Agent definitions. Each entry names the MCP configuration files and Skill
+ * roots this Hub reads for one third-party agent. MCP files are never written.
+ * Skill uninstall may move one direct child of a user-level skill root, or of
+ * the global `~/.agents` library, into the trash. Project roots stay read-only.
+ * The `writable` flag stays false: the page still does not install into these agents.
  */
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { AgentId, AgentView } from '../../shared/types.js'
 import { expandHome } from '../util.js'
 
@@ -73,6 +74,35 @@ function mergeExtra(ctx: AgentContext, id: AgentId, kind: 'mcp' | 'skills'): str
 /** Extra MCP paths, treated as dedicated MCP files because the user named them. */
 function extraMcpFiles(ctx: AgentContext, id: AgentId): McpSource[] {
   return mergeExtra(ctx, id, 'mcp').map(mcpFile)
+}
+
+/** True when `child` is `parent` or a path inside it. */
+function within(parent: string, child: string): boolean {
+  const base = resolve(parent)
+  const target = resolve(child)
+  const rel = relative(base, target)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+/**
+ * Where a skill path lives.
+ * Global `~/.agents` stays writable even though it also sits under the home
+ * directory. A workspace path is project-level and stays read-only. Anything
+ * else under the home directory is user-level.
+ * @param path - skill file, skill directory, or skill root.
+ * @param ctx - home, agents home, and workspace.
+ * @returns `global`, `user`, or `project`.
+ */
+export function skillPlace(path: string, ctx: Pick<AgentContext, 'home' | 'agentsHome' | 'cwd'>): 'user' | 'global' | 'project' {
+  if (within(ctx.agentsHome, path)) return 'global'
+  if (within(ctx.cwd, path) && resolve(path) !== resolve(ctx.cwd)) return 'project'
+  if (within(ctx.home, path)) return 'user'
+  return 'project'
+}
+
+/** User-level skills and the global `~/.agents` library can be uninstalled. */
+export function isRemovableSkillPlace(place: 'user' | 'global' | 'project'): boolean {
+  return place !== 'project'
 }
 
 const claude: AgentDefinition = {

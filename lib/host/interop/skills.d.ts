@@ -3,6 +3,7 @@
  * `.md` files directly under a known root are read; nothing recurses further.
  */
 import { readdir } from 'node:fs/promises';
+import type { SkillContentView } from '../../shared/types.js';
 /** One skill found on disk. */
 export interface ScannedSkill {
     name: string;
@@ -38,6 +39,14 @@ export interface SkillDocument {
  * @returns parsed metadata and the body.
  */
 export declare function parseSkillDocument(text: string): SkillDocument;
+/**
+ * Turn a skill file into the bounded definition the drawer shows.
+ * @param name - skill name.
+ * @param path - file that was read.
+ * @param text - file contents.
+ * @returns frontmatter plus a truncated body.
+ */
+export declare function formatSkillContent(name: string, path: string, text: string): SkillContentView;
 /**
  * Summarize the first non-empty body lines for a card.
  * @param body - markdown body.

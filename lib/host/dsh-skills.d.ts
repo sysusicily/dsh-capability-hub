@@ -4,16 +4,21 @@ import { type DisabledManifest } from './skills-state.js';
 import type { ActivityLog } from './activity.js';
 import type { SerialQueue } from './util.js';
 import type { UndoRegistry } from './undo.js';
+import { type TrashCatalog, type TrashSkillRecord } from './trash.js';
 /** Name of the directory under `$DSH_HOME`. */
 export declare const SKILLS_DIR = "skills";
 interface AdapterDeps {
     ctx: Context;
     dshHome: string;
     workspaceRoot: string;
+    /** Shared agents library, usually `~/.agents`. */
+    agentsHome: string;
     queue: SerialQueue;
     undo: UndoRegistry;
     activity: ActivityLog;
     manifest: DisabledManifest;
+    /** Recycle bin. Absent in tests that only exercise the 5-second undo. */
+    trash?: TrashCatalog;
     /** Invalidate the mask provider's catalog cache after a manifest change. */
     invalidate: () => void;
 }
@@ -24,17 +29,29 @@ export declare class DshSkillsAdapter {
     private readonly ctx;
     private readonly dshHome;
     private readonly workspaceRoot;
+    private readonly agentsHome;
     private readonly queue;
     private readonly undo;
     private readonly activity;
     private readonly manifest;
+    private readonly trash;
     private readonly invalidate;
     constructor(deps: AdapterDeps);
     private get root();
     private get trashRoot();
-    /** Directories under `$DSH_HOME/skills` this plugin may write. */
-    private insideSkillsRoot;
-    /** Whether a discovered skill can be removed (its files are ours to move). */
+    /** Directories that hold the shared `user-agents` library. */
+    private agentsSkillRoots;
+    /**
+     * Whether `target` sits inside `root` without being the root itself.
+     * `direct` additionally requires a single path segment, so a skill removal
+     * cannot take a parent that holds other skills.
+     */
+    private contained;
+    /**
+     * Whether a discovered skill can be removed. Bundled skills and anything in
+     * the workspace stay. A skill is removable only from the user skills root
+     * or the global agents library.
+     */
     private canRemovePath;
     /** The Host's agent-preset roster, when this deployment mounts one. */
     private presetRoster;
@@ -116,6 +133,11 @@ export declare class DshSkillsAdapter {
      * @returns the mutation result with an undo token.
      */
     remove(name: string): Promise<MutationResult>;
+    /**
+     * Move one trashed DSH skill back to the path it was removed from.
+     * @param record - recycle-bin record.
+     */
+    restoreTrash(record: TrashSkillRecord): Promise<void>;
     /**
      * Read one skill's definition for the drawer.
      * @param name - skill name.

@@ -3,7 +3,8 @@
  * them invents data: an unknown tool count, update time or diagnostic is shown
  * as unknown rather than as a plausible-looking mock.
  */
-import type { AgentId, AgentView, CapabilityItem, HubSnapshot } from '../shared/types.js'
+import type { ViewFilter } from '../shared/filter.js'
+import type { AgentId, AgentView, CapabilityItem, HubSnapshot, SkillPlace } from '../shared/types.js'
 import { STATUS_LABEL, STATUS_TONE } from '../shared/status.js'
 
 /** Deterministic avatar colour from a display name, matching the prototype hash. */
@@ -46,10 +47,132 @@ export function inDsh(item: CapabilityItem): boolean {
   return item.installedScopes.includes('dsh')
 }
 
-/** The source line the meta row shows. */
+/** The path this item shows when no per-agent copy was recorded. */
+function ownSkillPlace(item: CapabilityItem): SkillPlace {
+  return {
+    agent: item.owner,
+    source: item.source,
+    sourceLabel: item.sourceLabel,
+    target: item.target,
+    ...(item.skill === undefined ? {} : { skill: item.skill }),
+  }
+}
+
+/** Every recorded copy of a skill, or the item itself when it was never folded. */
+export function skillPlacesOf(item: CapabilityItem): SkillPlace[] {
+  if (item.skillPlaces !== undefined && item.skillPlaces.length > 0) return item.skillPlaces
+  return [ownSkillPlace(item)]
+}
+
+/**
+ * The skill copy the open view is looking at.
+ * DSH and the bridge keep the DSH copy when one exists. Another agent's view
+ * uses that agent's path, which stays on disk after the skill is copied into DSH.
+ * @param item - capability.
+ * @param filter - the sidebar view.
+ * @returns the copy to show.
+ */
+export function skillPlaceFor(item: CapabilityItem, filter: Pick<ViewFilter, 'scope' | 'agent'>): SkillPlace {
+  const places = skillPlacesOf(item)
+  if (filter.scope === 'other') {
+    if (filter.agent !== 'all') {
+      const match = places.find(place => place.agent === filter.agent)
+      if (match !== undefined) return match
+    } else {
+      const external = places.find(place => place.agent !== 'dsh')
+      if (external !== undefined) return external
+    }
+  }
+  return places.find(place => place.agent === 'dsh')
+    ?? places.find(place => place.agent === item.owner)
+    ?? ownSkillPlace(item)
+}
+
+/**
+ * Paths the overview lists. A specific agent shows one path. "其它 Agent / 全部"
+ * lists every non-DSH copy, so a shared name does not collapse onto the DSH path.
+ * @param item - capability.
+ * @param filter - the sidebar view.
+ * @returns the copies to render.
+ */
+export function skillPathsFor(item: CapabilityItem, filter: Pick<ViewFilter, 'scope' | 'agent'>): SkillPlace[] {
+  if (filter.scope === 'other' && filter.agent === 'all') {
+    const external = skillPlacesOf(item).filter(place => place.agent !== 'dsh')
+    if (external.length > 0) return external
+  }
+  return [skillPlaceFor(item, filter)]
+}
+
+/**
+ * Whether the card and drawer uninstall control can remove this item.
+ * Skills follow `canRemove` even when they are not installed in DSH. MCP still
+ * uninstalls only from DSH.
+ * @param item - capability.
+ * @returns true when the primary uninstall control is enabled.
+ */
+export function canUninstall(item: CapabilityItem): boolean {
+  if (item.kind === 'skill') return item.managed.canRemove
+  return inDsh(item) && item.managed.canRemove
+}
+
+/**
+ * Which agent an uninstall confirmation removes from.
+ * An explicit agent wins. Otherwise a DSH-installed item (and every MCP row)
+ * targets DSH, and an external-only skill targets its owner.
+ * @param item - capability.
+ * @param agent - agent chosen from a scope row, when the user named one.
+ * @returns the agent id sent to the Host.
+ */
+export function uninstallTarget(item: CapabilityItem, agent?: AgentId): AgentId {
+  if (agent !== undefined) return agent
+  if (item.kind !== 'skill' || item.installedScopes.includes('dsh')) return 'dsh'
+  return item.owner
+}
+
+/**
+ * Whether this agent's copy of a skill may be uninstalled.
+ * User-level skills and the global `~/.agents` library are writable. Project
+ * copies are not. MCP stays limited to a removable DSH row.
+ * @param item - capability.
+ * @param agent - agent whose copy would be removed.
+ * @returns true when that copy is a user or global skill.
+ */
+export function canRemoveFrom(item: CapabilityItem, agent: AgentId): boolean {
+  if (item.kind !== 'skill') return agent === 'dsh' && item.managed.canRemove
+  if (item.removableScopes !== undefined) return item.removableScopes.includes(agent)
+  return item.managed.canRemove
+}
+
+/** Why a skill uninstall control is disabled. Bundled and project skills stay installed. */
+export function uninstallBlockedReason(item: CapabilityItem): string {
+  const source = item.skill?.source ?? item.source
+  if (item.kind === 'skill' && source === 'bundled') return 'DSH Bundled 技能不能卸载'
+  if (item.kind === 'skill' && (source === 'project-dsh' || source === 'project-agents' || item.managed.readOnlyReason === 'project')) {
+    return '项目里的 Skill 不能卸载'
+  }
+  return item.managed.readOnlyReason ?? DSH_ONLY_HINT
+}
+
+/** The source line the meta row shows when the view has not picked a copy. */
 export function sourceText(item: CapabilityItem): string {
   if (item.kind === 'skill') return item.sourceLabel || item.skill?.source || item.source
   return item.sourceLabel || item.source
+}
+
+/**
+ * Source line for the copy this view is looking at.
+ * A skill imported into DSH keeps the other agent's label on that agent's page.
+ * The DSH page is the one that shows `DSH · User`.
+ * @param item - capability.
+ * @param filter - the sidebar view.
+ * @returns the label to render beside the folder icon.
+ */
+export function viewSourceText(item: CapabilityItem, filter: Pick<ViewFilter, 'scope' | 'agent'>): string {
+  if (item.kind !== 'skill') return sourceText(item)
+  const labels = [...new Set(
+    skillPathsFor(item, filter).map(place => place.sourceLabel.trim()).filter(label => label.length > 0),
+  )]
+  return labels.length > 0 ? labels.join(' · ') : sourceText(item)
 }
 
 /** The tool meta the card and overview show. */

@@ -5,7 +5,7 @@
  * message the toast layer can show.
  */
 import type { RemoteResult, TypertRemoteNamespace } from '@deepseek-ai/dsh-typert-protocol';
-import type { BulkImportResult, CatalogItem, HubSnapshot, InstallResult, McpEditDraft, MutationResult, ParsedMcpPreview, ProbeView, SkillArchiveInstallInput, SkillContentView, SkillInstallInput, UndoResult } from '../shared/types.js';
+import type { AgentId, BulkImportResult, CatalogItem, HubSnapshot, InstallResult, McpEditDraft, MutationResult, ParsedMcpPreview, ProbeView, SkillArchiveInstallInput, SkillContentView, SkillInstallInput, UndoResult } from '../shared/types.js';
 /** One Remote face as the mounted namespace exposes it. */
 export type CapabilityHubFace = TypertRemoteNamespace<'capabilityHub'>;
 /** A failed Remote call, preserving the Host error code. */
@@ -36,13 +36,15 @@ export interface HubApi {
     getMcpDraft(name: string): Promise<McpEditDraft>;
     installSkill(input: SkillInstallInput): Promise<InstallResult>;
     installSkillArchive(input: SkillArchiveInstallInput): Promise<InstallResult>;
-    removeSkill(name: string): Promise<MutationResult>;
+    removeSkill(name: string, agent?: AgentId): Promise<MutationResult>;
     setSkillEnabled(name: string, enabled: boolean): Promise<MutationResult>;
     restartSkill(name: string): Promise<MutationResult>;
-    getSkillContent(name: string): Promise<SkillContentView>;
+    getSkillContent(name: string, agent?: AgentId): Promise<SkillContentView>;
     listCatalog(): Promise<CatalogItem[]>;
     installCatalog(names: string[]): Promise<BulkImportResult>;
     importCapabilities(keys: string[], target: 'dsh'): Promise<BulkImportResult>;
+    restoreTrash(id: string): Promise<MutationResult>;
+    discardTrash(id: string): Promise<MutationResult>;
     undo(token: string): Promise<UndoResult>;
     refresh(): Promise<void>;
 }

@@ -22,15 +22,17 @@ export declare function StatusBadge({ item }: {
 }): ReactNode;
 /**
  * Where this capability is installed.
- * Uninstalled third-party agents are omitted: a plus for each of them reads as
- * noise, and those rows are read-only anyway. A missing DSH install stays as
- * one `+ DSH` chip, the only write the page can offer.
+ * Uninstalled third-party agents are omitted. A missing DSH install stays as
+ * one `+ DSH` chip. An installed skill chip uninstalls that agent's copy;
+ * MCP chips stay read-only.
  */
-export declare function ScopeChips({ item, agents, store, disabled }: {
+export declare function ScopeChips({ item, agents, store, disabled, busy }: {
     item: CapabilityItem;
     agents: AgentView[];
     store: HubStore;
     disabled?: boolean;
+    /** An install into DSH is already in flight for this item. */
+    busy?: boolean;
 }): ReactNode;
 /** One titled block inside the drawer. */
 export declare function Section({ title, children }: {

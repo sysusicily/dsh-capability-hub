@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { gzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { DshSkillsAdapter } from '../src/host/dsh-skills.js'
+import { TrashBin, TrashCatalog } from '../src/host/trash.js'
 import { DisabledManifest, MASK_PROVIDER } from '../src/host/skills-state.js'
 import { ActivityLog } from '../src/host/activity.js'
 import { SerialQueue } from '../src/host/util.js'
@@ -82,7 +83,7 @@ async function dynamicSummaries(root: string, disabled: Set<string>, extras: Ext
   return [...summaries, ...extras.map(extra => ({ ...extra }))]
 }
 
-function harness(dshHome: string): Harness {
+function harness(dshHome: string, trash?: TrashCatalog): Harness {
   const state: Harness = {
     adapter: undefined as never,
     undo: new UndoRegistry(),
@@ -125,10 +126,12 @@ function harness(dshHome: string): Harness {
     ctx: ctx as never,
     dshHome,
     workspaceRoot: join(dshHome, 'workspace'),
+    agentsHome: join(dshHome, 'agents'),
     queue: new SerialQueue(),
     undo: state.undo,
     activity: new ActivityLog(),
     manifest,
+    ...(trash === undefined ? {} : { trash }),
     invalidate: () => { state.invalidated += 1 },
   })
   return state
@@ -272,7 +275,7 @@ describe('DshSkillsAdapter', () => {
     expect(result.items[0]?.managed).toMatchObject({ canToggle: true, canRemove: false })
   })
 
-  it('warns when a preset layer keeps publishing a skill the mask disabled', async () => {
+  it('marks a masked skill unenforced when a preset still publishes it', async () => {
     const state = harness(dshHome)
     state.extras.push({
       name: 'docline-skill',
@@ -295,38 +298,11 @@ describe('DshSkillsAdapter', () => {
     })
 
     const listed = await state.adapter.list()
-    expect(listed.items.find(item => item.name === 'docline-skill')?.status).toBe('disabled')
-    expect(listed.warnings.some(warning => warning.includes('Agent preset 层'))).toBe(true)
-  })
-
-  it('folds preset-layer warnings for several skills into one sentence', async () => {
-    const state = harness(dshHome)
-    for (const name of ['chao-go-perf', 'chao-go-sync']) {
-      state.extras.push({
-        name,
-        description: name,
-        path: join(state.root, name, 'SKILL.md'),
-        source: 'custom',
-        invocation: { modelInvocable: false, userInvocable: false },
-      })
-      state.extras[state.extras.length - 1] = { ...state.extras[state.extras.length - 1]!, provider: MASK_PROVIDER } as ExtraSkill
-    }
-    state.presets.push({
-      id: 'standard',
-      skills: state.extras.map(skill => ({ ...skill, source: 'user-dsh', invocation: { modelInvocable: true, userInvocable: true } })),
+    expect(listed.items.find(item => item.name === 'docline-skill')).toMatchObject({
+      status: 'disabled',
+      skill: { unenforced: true },
     })
-    await mkdir(join(dshHome, 'capability-hub'), { recursive: true })
-    await write(join(dshHome, 'capability-hub', 'disabled.json'), JSON.stringify({
-      version: 1,
-      skills: state.extras.map(skill => ({
-        name: skill.name, path: skill.path, source: 'user-dsh', description: skill.description, disabledAt: 1,
-      })),
-    }))
-
-    const listed = await state.adapter.list()
-    expect(listed.warnings.filter(warning => warning.includes('Agent preset 层'))).toEqual([
-      'Skill「chao-go-perf」、「chao-go-sync」已停用，但 Agent preset 层仍发布同名 Skill，Agent 内依然可见。',
-    ])
+    expect(listed.warnings.some(warning => warning.includes('Agent preset'))).toBe(false)
   })
 
   it('disables by manifest and enables by clearing it, with undo', async () => {
@@ -410,6 +386,21 @@ describe('DshSkillsAdapter', () => {
     expect(result.warnings.some(warning => warning.includes('不存在'))).toBe(true)
     await expect(state.adapter.setEnabled('Bad Name', false)).rejects.toThrow(/kebab/)
     await expect(state.adapter.setEnabled('missing', false)).rejects.toThrow(/未找到/)
+  })
+
+  it('installs a skill whose description is longer than 512 characters', async () => {
+    const state = harness(dshHome)
+    const description = '用于把其它 Agent 的技能引入 DSH。'.repeat(40)
+    const source = join(workspace, 'source', 'long-desc')
+    await write(join(source, 'SKILL.md'), skillMarkdown('long-desc', description))
+    const result = await state.adapter.install({
+      name: 'long-desc',
+      description,
+      source: { kind: 'directory', value: source },
+    })
+    expect(description.length).toBeGreaterThan(512)
+    expect(result.items[0]).toMatchObject({ name: 'long-desc', ok: true })
+    expect(await readFile(join(state.root, 'long-desc', 'SKILL.md'), 'utf8')).toContain(description)
   })
 
   it('installs a directory skill and undoes by removing it', async () => {
@@ -688,7 +679,7 @@ describe('DshSkillsAdapter', () => {
     const state = harness(dshHome)
     await write(join(state.root, 'alpha', 'SKILL.md'), skillMarkdown('alpha'))
     const result = await state.adapter.remove('alpha')
-    expect(result).toMatchObject({ ok: true, message: '已卸载「alpha」，可在 5 秒内撤销' })
+    expect(result).toMatchObject({ ok: true, message: '已卸载「alpha」，可在 5 秒内撤销，或从回收站恢复' })
     await expect(readFile(join(state.root, 'alpha', 'SKILL.md'), 'utf8')).rejects.toThrow()
     const trashEntries = await readdir(join(dshHome, 'capability-hub', 'trash'))
     expect(trashEntries.some(entry => entry.endsWith('-alpha'))).toBe(true)
@@ -697,15 +688,80 @@ describe('DshSkillsAdapter', () => {
     expect(await readFile(join(state.root, 'alpha', 'SKILL.md'), 'utf8')).toContain('name: alpha')
   })
 
+  it('restores a removed skill from the recycle bin and clears the bin on undo', async () => {
+    const trash = new TrashCatalog(join(dshHome, 'capability-hub', 'trash'))
+    const state = harness(dshHome, trash)
+    await write(join(state.root, 'alpha', 'SKILL.md'), skillMarkdown('alpha'))
+    await write(join(state.root, 'beta', 'SKILL.md'), skillMarkdown('beta'))
+
+    await state.adapter.remove('alpha')
+    const listed = await trash.list()
+    expect(listed.map(item => item.name)).toEqual(['alpha'])
+    const bin = new TrashBin({
+      catalog: trash,
+      skills: state.adapter,
+      external: { restoreTrash: async () => { throw new Error('external') } } as never,
+      mcp: { restoreTrash: async () => { throw new Error('mcp') } } as never,
+      queue: new SerialQueue(),
+      activity: new ActivityLog(),
+    })
+    await bin.restore(listed[0]!.id)
+    expect(await readFile(join(state.root, 'alpha', 'SKILL.md'), 'utf8')).toContain('name: alpha')
+    expect(await trash.list()).toEqual([])
+
+    const removed = await state.adapter.remove('beta')
+    expect((await trash.list()).map(item => item.name)).toEqual(['beta'])
+    await state.undo.undo(removed.undoToken as string)
+    expect(await trash.list()).toEqual([])
+    expect(await readFile(join(state.root, 'beta', 'SKILL.md'), 'utf8')).toContain('name: beta')
+  })
+
   it('refuses to remove read-only or out-of-root skills', async () => {
     const state = harness(dshHome)
     state.extras.push({
       name: 'bundled', description: '', path: join(workspace, 'bundled', 'SKILL.md'),
       source: 'bundled', invocation: { modelInvocable: true, userInvocable: true },
     })
-    await expect(state.adapter.remove('bundled')).rejects.toThrow(/不在可写目录/)
+    await expect(state.adapter.remove('bundled')).rejects.toThrow(/DSH Bundled/)
     await expect(state.adapter.remove('Bad Name')).rejects.toThrow(/kebab/)
     await expect(state.adapter.remove('missing')).rejects.toThrow(/未找到/)
+  })
+
+  it('removes user-agents skills and keeps project skills in the workspace', async () => {
+    const state = harness(dshHome)
+    const shared = join(dshHome, 'agents', 'skills', 'shared', 'SKILL.md')
+    const local = join(dshHome, 'workspace', '.agents', 'skills', 'local', 'SKILL.md')
+    await write(shared, skillMarkdown('shared', 'S'))
+    await write(local, skillMarkdown('local', 'L'))
+    state.extras.push(
+      {
+        name: 'shared', description: 'S', path: shared, source: 'user-agents',
+        invocation: { modelInvocable: true, userInvocable: true },
+      },
+      {
+        name: 'local', description: 'L', path: local, source: 'project-agents',
+        invocation: { modelInvocable: true, userInvocable: true },
+      },
+      {
+        name: 'outside', description: 'O', path: join(workspace, 'outside', 'SKILL.md'), source: 'user-agents',
+        invocation: { modelInvocable: true, userInvocable: true },
+      },
+    )
+
+    const listed = await state.adapter.list()
+    expect(listed.items.find(item => item.name === 'shared')?.managed.canRemove).toBe(true)
+    expect(listed.items.find(item => item.name === 'local')?.managed.canRemove).toBe(false)
+    expect(listed.items.find(item => item.name === 'outside')?.managed.canRemove).toBe(false)
+
+    const removed = await state.adapter.remove('shared')
+    expect(removed.ok).toBe(true)
+    await expect(readFile(shared, 'utf8')).rejects.toThrow()
+    await state.undo.undo(removed.undoToken as string)
+    expect(await readFile(shared, 'utf8')).toContain('name: shared')
+
+    await expect(state.adapter.remove('local')).rejects.toThrow(/项目目录/)
+    expect(await readFile(local, 'utf8')).toContain('name: local')
+    await expect(state.adapter.remove('outside')).rejects.toThrow(/不在可写目录/)
   })
 
   it('reads and truncates a skill definition', async () => {

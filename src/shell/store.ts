@@ -11,6 +11,7 @@ import type {
 import { DEFAULT_FILTER, statsFor, visibleItems, type ViewFilter } from '../shared/filter.js'
 import { STATUS_LABEL } from '../shared/status.js'
 import type { HubApi } from './api.js'
+import { canRemoveFrom, uninstallBlockedReason, uninstallTarget } from './view.js'
 
 /** Which side panel the page shows. */
 export type ListView = 'list' | 'grid'
@@ -42,8 +43,9 @@ export interface Toast {
 /** The open dialog, if any. */
 export type ModalState =
   | { kind: 'install'; only?: string }
-  | { kind: 'uninstall'; key: string }
+  | { kind: 'uninstall'; key: string; agent?: AgentId }
   | { kind: 'activity' }
+  | { kind: 'trash' }
   | { kind: 'integration' }
   | null
 
@@ -341,16 +343,52 @@ export class HubStore {
     return this.state.filter.type
   }
 
-  openUninstall(key: string): void {
-    this.patch({ modal: { kind: 'uninstall', key } })
+  openUninstall(key: string, agent?: AgentId): void {
+    this.patch({ modal: agent === undefined ? { kind: 'uninstall', key } : { kind: 'uninstall', key, agent } })
   }
 
   openActivity(): void {
     this.patch({ modal: { kind: 'activity' } })
   }
 
+  openTrash(): void {
+    this.patch({ modal: { kind: 'trash' } })
+  }
+
   openIntegration(): void {
     this.patch({ modal: { kind: 'integration' } })
+  }
+
+  /** Put one recycle-bin item back and refresh the page. */
+  async restoreTrash(id: string): Promise<void> {
+    const key = `trash:${id}`
+    if (this.isPending(key)) return
+    this.patch({ pending: this.pendingWith(key, true) })
+    try {
+      const result = await this.api.restoreTrash(id)
+      this.toast(result.message ?? '已恢复')
+      await this.afterMutation()
+    } catch (error) {
+      this.toast(errorText(error), 'error')
+    } finally {
+      this.patch({ pending: this.pendingWith(key, false) })
+    }
+  }
+
+  /** Delete one recycle-bin item permanently. */
+  async discardTrash(id: string): Promise<void> {
+    const key = `trash:${id}`
+    if (this.isPending(key)) return
+    this.patch({ pending: this.pendingWith(key, true) })
+    try {
+      const result = await this.api.discardTrash(id)
+      this.toast(result.message ?? '已从回收站删除')
+      await this.afterMutation()
+    } catch (error) {
+      this.toast(errorText(error), 'error')
+    } finally {
+      this.patch({ pending: this.pendingWith(key, false) })
+    }
   }
 
   closeModal(): void {
@@ -514,7 +552,7 @@ export class HubStore {
     }
   }
 
-  /** Remove one capability from DSH after the confirmation dialog. */
+  /** Remove one capability after the confirmation dialog. */
   async confirmRemove(): Promise<void> {
     const modal = this.state.modal
     if (modal?.kind !== 'uninstall') return
@@ -523,16 +561,33 @@ export class HubStore {
       this.closeModal()
       return
     }
-    if (!item.installedScopes.includes('dsh') || !item.managed.canRemove) {
+    const agent = uninstallTarget(item, modal.agent)
+    if (item.kind === 'mcp') {
+      if (!item.installedScopes.includes('dsh') || !item.managed.canRemove) {
+        this.closeModal()
+        this.toast('这项能力由只读来源提供，无法在这里卸载', 'error')
+        return
+      }
+    } else if (agent === 'dsh' && !item.managed.canRemove) {
       this.closeModal()
-      this.toast('这项能力由只读来源提供，无法在这里卸载', 'error')
+      const source = item.skill?.source ?? item.source
+      const named = source === 'bundled' || source === 'project-dsh' || source === 'project-agents'
+      this.toast(named ? uninstallBlockedReason(item) : '这项能力由只读来源提供，无法在这里卸载', 'error')
+      return
+    } else if (agent !== 'dsh' && !item.installedScopes.includes(agent)) {
+      this.closeModal()
+      this.toast('这项能力没有安装在所选 Agent 上', 'error')
+      return
+    } else if (item.kind === 'skill' && !canRemoveFrom(item, agent)) {
+      this.closeModal()
+      this.toast('项目里的 Skill 不能卸载', 'error')
       return
     }
     if (this.isPending(item.key)) return
     this.patch({ pending: this.pendingWith(item.key, true) })
     try {
       const result = item.kind === 'skill'
-        ? await this.api.removeSkill(item.name)
+        ? await this.api.removeSkill(item.name, agent)
         : await this.api.removeMcp(item.name)
       this.patch({ modal: null, drawerOpen: false, selectedKey: null })
       this.toast(result.message ?? `已卸载 ${item.name}`, 'ok', result.undoToken)
@@ -667,9 +722,13 @@ export class HubStore {
     }
   }
 
-  /** Read one skill body for the drawer; throws with a readable message. */
-  async skillContent(name: string) {
-    return this.api.getSkillContent(name)
+  /**
+   * Read one skill body for the drawer.
+   * Omit `agent` (or pass `dsh`) to read the DSH copy. Another agent id reads
+   * the file that still lives in that agent's directory.
+   */
+  async skillContent(name: string, agent?: AgentId) {
+    return this.api.getSkillContent(name, agent ?? 'dsh')
   }
 }
 

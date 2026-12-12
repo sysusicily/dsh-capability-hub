@@ -3,7 +3,11 @@
  * stands in for Cordis so ownership, CRUD, credential placeholders, toggling,
  * restart, probing and read-only refusals are exercised without a profile.
  */
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { TrashBin, TrashCatalog } from '../src/host/trash.js'
 import { DshMcpAdapter, MCP_ROW_MODULE, valueAtPath } from '../src/host/dsh-mcp.js'
 import { ActivityLog } from '../src/host/activity.js'
 import { SerialQueue } from '../src/host/util.js'
@@ -30,7 +34,7 @@ interface Fake {
   enabledResult: { application?: string; changed?: boolean; restartReason?: string; error?: { diagnostic: string } }
 }
 
-function make(): { adapter: DshMcpAdapter; fake: Fake } {
+function make(trash?: TrashCatalog): { adapter: DshMcpAdapter; fake: Fake } {
   const fake: Fake = {
     ctx: undefined as never,
     entries: [],
@@ -109,6 +113,7 @@ function make(): { adapter: DshMcpAdapter; fake: Fake } {
     queue: new SerialQueue(),
     undo: new UndoRegistry(),
     activity: new ActivityLog(),
+    ...(trash === undefined ? {} : { trash }),
   })
   return { adapter, fake }
 }
@@ -303,6 +308,28 @@ describe('DshMcpAdapter writes', () => {
     const removed = await fresh.remove('third')
     await registry.undo(removed.undoToken as string)
     expect(fake.entries.some(entry => entry.options.config.serverName === 'third')).toBe(true)
+  })
+
+  it('restores a removed MCP server from the recycle bin', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'hub-mcp-trash-'))
+    const trash = new TrashCatalog(directory)
+    const { adapter: local, fake: localFake } = make(trash)
+    await local.install({ name: 'github', transport: 'stdio', command: 'npx' })
+    await local.remove('github')
+    expect(localFake.entries.some(entry => entry.options.config.serverName === 'github')).toBe(false)
+    const listed = await trash.list()
+    expect(listed.map(item => item.name)).toEqual(['github'])
+    const bin = new TrashBin({
+      catalog: trash,
+      skills: { restoreTrash: async () => { throw new Error('skill') } } as never,
+      external: { restoreTrash: async () => { throw new Error('external') } } as never,
+      mcp: local,
+      queue: new SerialQueue(),
+      activity: new ActivityLog(),
+    })
+    await bin.restore(listed[0]!.id)
+    expect(localFake.entries.some(entry => entry.options.config.serverName === 'github')).toBe(true)
+    expect(await trash.list()).toEqual([])
   })
 
   it('refuses edits to rows owned by the profile', async () => {

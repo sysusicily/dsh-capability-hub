@@ -56,7 +56,7 @@ function item(patch: Partial<CapabilityItem> = {}): CapabilityItem {
 
 function snapshot(items: CapabilityItem[]): HubSnapshot {
   return {
-    revision: 'r', generatedAt: 1, agents: [dsh, cursor], items, activity: [],
+    revision: 'r', generatedAt: 1, agents: [dsh, cursor], items, activity: [], trash: [],
     bridgeMissingCount: 0, warnings: [], credentialsAvailable: true,
   }
 }
@@ -88,6 +88,9 @@ function store(): HubStore {
     toggle: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
     openUninstall: vi.fn(),
+    openTrash: vi.fn(),
+    restoreTrash: vi.fn(async () => {}),
+    discardTrash: vi.fn(async () => {}),
     installKey: vi.fn(async () => {}),
     installAll: vi.fn(async () => {}),
     undo: vi.fn(async () => {}),
@@ -139,6 +142,37 @@ describe('CapabilityCard', () => {
     expect((screen.getByRole('button', { name: '卸载 Linear' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
+  it('uninstalls an external skill and keeps a bundled skill locked', () => {
+    const actions = store()
+    const externalSkill = item({
+      key: 'skill:review', kind: 'skill', name: 'review', owner: 'cursor', installedScopes: ['cursor'],
+      status: 'configured', source: 'external', sourceLabel: 'Cursor',
+      managed: { canEdit: false, canToggle: false, canRestart: false, canRemove: true, readOnlyReason: 'external' },
+      skill: { path: '/cursor/skills/review/SKILL.md', modelInvocable: true, userInvocable: true, source: 'external' },
+    })
+    const { unmount } = render(<CapabilityCard item={externalSkill} agents={[dsh, cursor]} store={actions} bridgeMissing={false} />)
+    const uninstall = screen.getByRole('button', { name: '卸载 review' }) as HTMLButtonElement
+    expect(uninstall.disabled).toBe(false)
+    fireEvent.click(uninstall)
+    expect(actions.openUninstall).toHaveBeenCalledWith('skill:review')
+    const chip = screen.getByRole('button', { name: '从 Cursor 卸载' }) as HTMLButtonElement
+    expect(chip.disabled).toBe(false)
+    fireEvent.click(chip)
+    expect(actions.openUninstall).toHaveBeenCalledWith('skill:review', 'cursor')
+    unmount()
+
+    const bundled = item({
+      key: 'skill:gamma', kind: 'skill', name: 'gamma', installedScopes: ['dsh'],
+      source: 'bundled', sourceLabel: 'DSH · Bundled',
+      managed: { canEdit: false, canToggle: true, canRestart: true, canRemove: false },
+      skill: { modelInvocable: true, userInvocable: true, source: 'bundled' },
+    })
+    render(<CapabilityCard item={bundled} agents={[dsh, cursor]} store={actions} bridgeMissing={false} />)
+    const locked = screen.getByRole('button', { name: '卸载 gamma' }) as HTMLButtonElement
+    expect(locked.disabled).toBe(true)
+    expect(locked.title).toBe('DSH Bundled 技能不能卸载')
+  })
+
   it('keeps a DSH-only card to the DSH chip', () => {
     render(<CapabilityCard item={item({ installedScopes: ['dsh'] })} agents={[dsh, cursor, claude]} store={store()} bridgeMissing={false} />)
     expect(screen.getByRole('button', { name: '从 DeepSeek Harness 卸载' }).textContent).toBe('DSH')
@@ -168,6 +202,98 @@ describe('CapabilityCard', () => {
     render(<CapabilityCard item={externalOnly} agents={[dsh, cursor]} store={actions} bridgeMissing />)
     fireEvent.click(screen.getByRole('button', { name: '引入' }))
     expect(actions.installKey).toHaveBeenCalledWith('mcp:linear')
+    fireEvent.click(screen.getByRole('button', { name: '安装到 DeepSeek Harness' }))
+    expect(actions.installKey).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows an in-progress import on + DSH and 引入', () => {
+    const actions = store()
+    const externalOnly = item({
+      key: 'mcp:linear', name: 'Linear', owner: 'cursor', installedScopes: ['cursor'], status: 'configured',
+    })
+    render(<CapabilityCard item={externalOnly} agents={[dsh, cursor]} store={actions} bridgeMissing pending />)
+    const install = screen.getByRole('button', { name: '引入中…' })
+    const chip = screen.getByRole('button', { name: '正在把 Linear 引入 DeepSeek Harness' })
+    expect((install as HTMLButtonElement).disabled).toBe(true)
+    expect((chip as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(install)
+    fireEvent.click(chip)
+    expect(actions.installKey).not.toHaveBeenCalled()
+  })
+
+  it('shows each skill copy’s own source after it is imported into DSH', () => {
+    const opencode: AgentView = {
+      id: 'opencode', name: 'OpenCode', short: 'OC', color: '#5b6f9c', sub: '~/.config/opencode',
+      root: '~/.config/opencode/opencode.json', writable: false, available: true,
+    }
+    const skill = item({
+      key: 'skill:caveman-help', kind: 'skill', name: 'caveman-help',
+      description: 'Quick-reference card', status: 'enabled', tools: [], toolCountKnown: false,
+      source: 'user-dsh', sourceLabel: 'DSH · User', owner: 'dsh',
+      target: '/Users/soso/.dsh/skills/caveman-help/SKILL.md',
+      installedScopes: ['dsh', 'opencode'],
+      skill: {
+        path: '/Users/soso/.dsh/skills/caveman-help/SKILL.md',
+        modelInvocable: false, userInvocable: true, source: 'user-dsh',
+      },
+      skillPlaces: [
+        {
+          agent: 'dsh', source: 'user-dsh', sourceLabel: 'DSH · User',
+          target: '/Users/soso/.dsh/skills/caveman-help/SKILL.md',
+          skill: {
+            path: '/Users/soso/.dsh/skills/caveman-help/SKILL.md',
+            modelInvocable: false, userInvocable: true, source: 'user-dsh',
+          },
+        },
+        {
+          agent: 'opencode', source: '/Users/soso/.config/opencode/skills/caveman-help/SKILL.md', sourceLabel: 'OpenCode',
+          target: '/Users/soso/.config/opencode/skills/caveman-help/SKILL.md',
+          skill: {
+            path: '/Users/soso/.config/opencode/skills/caveman-help/SKILL.md',
+            modelInvocable: true, userInvocable: true, source: 'external',
+          },
+        },
+      ],
+    })
+    const { unmount } = render(
+      <CapabilityCard
+        item={skill}
+        agents={[dsh, opencode]}
+        store={store()}
+        bridgeMissing={false}
+        filter={{ ...DEFAULT_FILTER, scope: 'other', agent: 'opencode' }}
+      />,
+    )
+    expect(screen.getByText('OpenCode')).toBeTruthy()
+    expect(screen.queryByText('DSH · User')).toBeNull()
+    expect(screen.queryByText('模型不可调用')).toBeNull()
+    unmount()
+
+    const { unmount: unmountAll } = render(
+      <CapabilityCard
+        item={skill}
+        agents={[dsh, opencode]}
+        store={store()}
+        bridgeMissing={false}
+        filter={{ ...DEFAULT_FILTER, scope: 'other', agent: 'all' }}
+      />,
+    )
+    expect(screen.getByText('OpenCode')).toBeTruthy()
+    expect(screen.queryByText('DSH · User')).toBeNull()
+    unmountAll()
+
+    render(
+      <CapabilityCard
+        item={skill}
+        agents={[dsh, opencode]}
+        store={store()}
+        bridgeMissing={false}
+        filter={{ ...DEFAULT_FILTER, scope: 'dsh' }}
+      />,
+    )
+    expect(screen.getByText('DSH · User')).toBeTruthy()
+    expect(screen.queryByText('OpenCode')).toBeNull()
+    expect(screen.getByText('模型不可调用')).toBeTruthy()
   })
 
   it('shows the synced badge for DSH-installed items in the bridge view', () => {
@@ -327,6 +453,84 @@ describe('Drawer', () => {
     fireEvent.click(screen.getByRole('button', { name: '原文' }))
     expect(screen.getByText((_, element) => element?.tagName === 'PRE' && element.textContent?.includes('disable-model-invocation: true') === true)).toBeTruthy()
   })
+
+  it('shows the other agent path in the overview after the skill is copied into DSH', () => {
+    const actions = store()
+    const skill = item({
+      key: 'skill:review', kind: 'skill', name: 'review', description: 'Review changes',
+      status: 'enabled', tools: [],
+      source: 'user-dsh', sourceLabel: 'DSH · User', owner: 'dsh',
+      target: '/Users/soso/.dsh/skills/review/SKILL.md',
+      installedScopes: ['dsh', 'cursor'],
+      skill: {
+        path: '/Users/soso/.dsh/skills/review/SKILL.md',
+        modelInvocable: true, userInvocable: true, source: 'user-dsh',
+      },
+      skillPlaces: [
+        {
+          agent: 'dsh', source: 'user-dsh', sourceLabel: 'DSH · User',
+          target: '/Users/soso/.dsh/skills/review/SKILL.md',
+          skill: { path: '/Users/soso/.dsh/skills/review/SKILL.md', modelInvocable: true, userInvocable: true, source: 'user-dsh' },
+        },
+        {
+          agent: 'cursor', source: '/Users/soso/.cursor/skills/review/SKILL.md', sourceLabel: 'Cursor',
+          target: '/Users/soso/.cursor/skills/review/SKILL.md',
+          skill: { path: '/Users/soso/.cursor/skills/review/SKILL.md', modelInvocable: false, userInvocable: true, source: 'external' },
+        },
+      ],
+    })
+    const { unmount } = render(<Drawer state={state({
+      snapshot: snapshot([skill]),
+      selectedKey: skill.key,
+      drawerOpen: true,
+      drawerTab: 'overview',
+      filter: { ...DEFAULT_FILTER, scope: 'other', agent: 'cursor' },
+    })} store={actions} />)
+
+    expect(screen.getByText('/Users/soso/.cursor/skills/review')).toBeTruthy()
+    expect(screen.queryByText('/Users/soso/.dsh/skills/review')).toBeNull()
+    expect(screen.getByText('模型不可调用')).toBeTruthy()
+    expect(screen.getByText('Skill · Cursor')).toBeTruthy()
+    unmount()
+
+    render(<Drawer state={state({
+      snapshot: snapshot([skill]),
+      selectedKey: skill.key,
+      drawerOpen: true,
+      drawerTab: 'overview',
+    })} store={actions} />)
+    expect(screen.getByText('/Users/soso/.dsh/skills/review')).toBeTruthy()
+    expect(screen.queryByText('/Users/soso/.cursor/skills/review')).toBeNull()
+    expect(screen.getByText('Skill · DSH · User')).toBeTruthy()
+  })
+
+  it('loads the viewed agent file on the definition tab', async () => {
+    const actions = store()
+    const skill = item({
+      key: 'skill:review', kind: 'skill', name: 'review', description: 'Review changes',
+      status: 'enabled', tools: [],
+      owner: 'dsh', target: '/Users/soso/.dsh/skills/review/SKILL.md',
+      installedScopes: ['dsh', 'cursor'],
+      skillPlaces: [
+        {
+          agent: 'dsh', source: 'user-dsh', sourceLabel: 'DSH · User',
+          target: '/Users/soso/.dsh/skills/review/SKILL.md',
+        },
+        {
+          agent: 'cursor', source: '/Users/soso/.cursor/skills/review/SKILL.md', sourceLabel: 'Cursor',
+          target: '/Users/soso/.cursor/skills/review/SKILL.md',
+        },
+      ],
+    })
+    render(<Drawer state={state({
+      snapshot: snapshot([skill]),
+      selectedKey: skill.key,
+      drawerOpen: true,
+      drawerTab: 'config',
+      filter: { ...DEFAULT_FILTER, scope: 'other', agent: 'cursor' },
+    })} store={actions} />)
+    await waitFor(() => { expect(actions.skillContent).toHaveBeenCalledWith('review', 'cursor') })
+  })
 })
 
 describe('Dialogs', () => {
@@ -393,9 +597,46 @@ describe('Dialogs', () => {
     const actions = store()
     render(<DialogHost state={state({ modal: { kind: 'uninstall', key: 'mcp:github' } })} store={actions} />)
     expect(screen.getByRole('dialog', { name: '卸载能力' })).toBeTruthy()
-    expect(screen.getByText(/当前在 2 个 Agent 中安装/)).toBeTruthy()
+    expect(screen.getByText(/同时还安装在 Cursor/)).toBeTruthy()
+    expect(screen.getByText(/Cursor 的配置会保留/)).toBeTruthy()
+    expect(screen.getByText(/2 个工具会一起消失/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
     expect(actions.confirmRemove).toHaveBeenCalled()
+  })
+
+  it('does not call a shared agents skill a DeepSeek Harness copy', () => {
+    render(<DialogHost state={state({
+      modal: { kind: 'uninstall', key: 'skill:grill-me' },
+      snapshot: snapshot([item({
+        key: 'skill:grill-me',
+        kind: 'skill',
+        name: 'grill-me',
+        source: 'user-agents',
+        sourceLabel: 'AGENTS · User',
+        installedScopes: ['dsh', 'cursor'],
+        tools: [],
+        toolCountKnown: false,
+        skill: {
+          path: '/Users/soso/.agents/skills/grill-me/SKILL.md',
+          modelInvocable: true,
+          userInvocable: true,
+          source: 'user-agents',
+        },
+      })]),
+    })} store={store()} />)
+    expect(screen.getByText('此操作移除所有 Agent 共用的这一份技能文件。')).toBeTruthy()
+    expect(screen.getByText(/不在 DeepSeek Harness 的技能目录中/)).toBeTruthy()
+    expect(screen.getByText(/Cursor 读取的是同一份文件/)).toBeTruthy()
+    expect(screen.queryByText(/Cursor 的 Skill 会保留/)).toBeNull()
+  })
+
+  it('skips a tool count when the server exposes none', () => {
+    render(<DialogHost state={state({
+      modal: { kind: 'uninstall', key: 'mcp:github' },
+      snapshot: snapshot([item({ tools: [], toolCount: 0, toolCountKnown: true })]),
+    })} store={store()} />)
+    expect(screen.getByText(/Cursor 的配置会保留/)).toBeTruthy()
+    expect(screen.queryByText(/个工具/)).toBeNull()
   })
 
   it('explains main mount and the dsh-only boundary', () => {
@@ -403,6 +644,18 @@ describe('Dialogs', () => {
     expect(screen.getByRole('dialog', { name: '集成说明' })).toBeTruthy()
     expect(screen.getByText(/main/)).toBeTruthy()
     expect(screen.getAllByText(/只读/).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('restores and deletes items from the recycle bin', () => {
+    const actions = store()
+    const snap = snapshot([])
+    snap.trash = [{ id: 'trash-1', kind: 'skill', name: 'review', removedAt: Date.now(), origin: 'DSH · User' }]
+    render(<DialogHost state={state({ modal: { kind: 'trash' }, snapshot: snap })} store={actions} />)
+    expect(screen.getByRole('dialog', { name: '回收站' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '恢复' }))
+    expect(actions.restoreTrash).toHaveBeenCalledWith('trash-1')
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    expect(actions.discardTrash).toHaveBeenCalledWith('trash-1')
   })
 
   it('renders the activity log and its empty state', () => {
@@ -431,6 +684,7 @@ describe('Sidebar', () => {
       setScope: vi.fn(),
       setAgent: vi.fn(),
       openActivity: vi.fn(),
+      openTrash: vi.fn(),
       openIntegration: vi.fn(),
     } as unknown as HubStore
   }
@@ -471,6 +725,27 @@ describe('Sidebar', () => {
     const nav = screen.getByRole('navigation', { name: '能力视图' })
     expect(within(within(nav).getByRole('button', { name: /其它 Agent/ })).getByText('2')).toBeTruthy()
     expect(within(within(nav).getByRole('button', { name: /DSH 能力/ })).getByText('2')).toBeTruthy()
+    for (const name of [/DSH 能力/, /其它 Agent/, /待引入/]) {
+      expect(within(nav).getByRole('button', { name }).querySelector('.ch-caret')).toBeTruthy()
+    }
+  })
+
+  it('exposes the full profile path in a hover tip', () => {
+    const path = '/Users/soso/.dsh/profiles/desktop/cordis.patch.yml'
+    const page = state({
+      snapshot: { ...snapshot([item()]), profilePatchPath: path },
+    })
+    render(<Sidebar state={page} store={sidebarStore()} />)
+    const tip = document.querySelector('.ch-path-tip')
+    expect(tip?.textContent).toBe(path)
+    expect(tip?.getAttribute('role')).toBe('tooltip')
+  })
+
+  it('opens the recycle bin from the sidebar', () => {
+    const actions = sidebarStore()
+    render(<Sidebar state={state()} store={actions} />)
+    fireEvent.click(screen.getByRole('button', { name: /回收站/ }))
+    expect(actions.openTrash).toHaveBeenCalled()
   })
 
   it('explains an empty install list', () => {
