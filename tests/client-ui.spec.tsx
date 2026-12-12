@@ -639,13 +639,6 @@ describe('Dialogs', () => {
     expect(screen.queryByText(/个工具/)).toBeNull()
   })
 
-  it('explains main mount and the dsh-only boundary', () => {
-    render(<DialogHost state={state({ modal: { kind: 'integration' } })} store={store()} />)
-    expect(screen.getByRole('dialog', { name: '集成说明' })).toBeTruthy()
-    expect(screen.getByText(/main/)).toBeTruthy()
-    expect(screen.getAllByText(/只读/).length).toBeGreaterThanOrEqual(1)
-  })
-
   it('restores and deletes items from the recycle bin', () => {
     const actions = store()
     const snap = snapshot([])
@@ -685,7 +678,6 @@ describe('Sidebar', () => {
       setAgent: vi.fn(),
       openActivity: vi.fn(),
       openTrash: vi.fn(),
-      openIntegration: vi.fn(),
     } as unknown as HubStore
   }
 

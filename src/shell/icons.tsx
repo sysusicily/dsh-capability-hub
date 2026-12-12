@@ -8,7 +8,7 @@ import type { ReactNode } from 'react'
 /** Prototype glyph names. */
 export type IconName =
   | 'hub' | 'terminal' | 'grid' | 'bridge' | 'search' | 'plus' | 'close'
-  | 'down' | 'refresh' | 'trash' | 'power' | 'code' | 'copy' | 'bolt'
+  | 'down' | 'refresh' | 'trash' | 'power' | 'copy' | 'bolt'
   | 'info' | 'alert' | 'clip' | 'folder' | 'check' | 'undo' | 'list'
   | 'card' | 'export' | 'clock' | 'shield' | 'spark'
 
@@ -51,7 +51,6 @@ const PATHS: Record<IconName, ReactNode> = {
   refresh: <path d="M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />,
   power: <path d="M12 3v9M6.2 6.2a8 8 0 1 0 11.6 0" />,
-  code: <path d="m9 8-4 4 4 4M15 8l4 4-4 4" />,
   copy: (
     <>
       <rect x="9" y="9" width="11" height="11" rx="2" />

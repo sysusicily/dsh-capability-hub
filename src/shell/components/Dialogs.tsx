@@ -1,7 +1,7 @@
 /**
- * The four dialogs: install (paste/discover/skill/catalog), uninstall
- * confirmation, activity log and integration notes. A closed dialog stays
- * mounted for its 180ms exit transition.
+ * The dialogs: install (paste/discover/skill/catalog), uninstall confirmation,
+ * activity log and the recycle bin. A closed dialog stays mounted for its
+ * 180ms exit transition.
  */
 import {
   useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type ReactNode,
@@ -789,54 +789,6 @@ function ActivityDialog({ state, store }: { state: HubState; store: HubStore }):
   )
 }
 
-/** Integration notes for the real bundle mount. */
-function IntegrationDialog({ state, store }: { state: HubState; store: HubStore }): ReactNode {
-  return (
-    <>
-      <div className="ch-modal-head">
-        <h2>集成说明</h2>
-        <p>这是 dsh-skill-mcp-hub bundle 的整页面板，配置读写由 Host 端完成。</p>
-      </div>
-      <div className="ch-modal-body">
-        <div className="ch-doc">
-          <h3>挂载点</h3>
-          <p>
-            作为 bundle 插入当前 profile，在左侧栏注册图标，并在 <code>main</code> 的
-            {' '}<code>dsh-skill-mcp-hub</code> key 下渲染整页；不依赖当前会话。
-          </p>
-          <pre className="ch-code">{`- insert:
-    - id: dsh-skill-mcp-hub
-      name: dsh-skill-mcp-hub`}</pre>
-          <h3>数据流</h3>
-          <ul>
-            <li>
-              MCP：读写 {state.snapshot?.profilePatchPath ?? 'cordis.patch.yml'} 的补丁层，通过
-              {' '}<code>ctx.mcpManager.watch()</code> 获取连接状态与工具数。
-            </li>
-            <li>
-              Skill：从用户目录、项目目录与随包目录分层发现；停用状态记录在
-              {' '}<code>$DSH_HOME/capability-hub/disabled.json</code>，不删除文件。
-            </li>
-            <li>其它 Agent：MCP 配置只读解析，不启动进程、不写回。Skill 可以卸载到回收站，DSH Bundled 除外。</li>
-          </ul>
-          <h3>dsh-only 边界</h3>
-          <ul>
-            <li>安装只写入 DeepSeek Harness。「安装到其它 Agent」仍然禁用。Skill 可以从已安装的 Agent 卸载，DSH Bundled 不能卸载。</li>
-            <li>把第三方能力引入 DSH 只复制配置结构，凭据改为 <code>{'${credential:REF}'}</code> 占位符。</li>
-            <li>敏感字段读取时掩码，导出与 Remote 快照不包含明文。</li>
-          </ul>
-          <h3>快捷键</h3>
-          <p><code>⌘/Ctrl + K</code> 聚焦搜索 · <code>Esc</code> 关闭弹窗或抽屉 · 卡片 <code>Enter</code> 打开详情。</p>
-        </div>
-      </div>
-      <div className="ch-modal-foot">
-        <span className="ch-hint">capability-hub v0.1.0</span>
-        <button type="button" className="ch-btn ch-primary" onClick={() => store.closeModal()}>知道了</button>
-      </div>
-    </>
-  )
-}
-
 /** Which body one modal renders. */
 function ModalBody({ modal, state, store }: {
   modal: Exclude<ModalState, null>
@@ -846,8 +798,7 @@ function ModalBody({ modal, state, store }: {
   if (modal.kind === 'install') return <InstallDialog state={state} store={store} />
   if (modal.kind === 'uninstall') return <UninstallDialog state={state} store={store} />
   if (modal.kind === 'activity') return <ActivityDialog state={state} store={store} />
-  if (modal.kind === 'trash') return <TrashDialog state={state} store={store} />
-  return <IntegrationDialog state={state} store={store} />
+  return <TrashDialog state={state} store={store} />
 }
 
 /**
@@ -870,7 +821,7 @@ export function DialogHost({ state, store }: { state: HubState; store: HubStore 
     ? '安装能力'
     : shown.kind === 'uninstall' ? '卸载能力'
       : shown.kind === 'activity' ? '操作记录'
-        : shown.kind === 'trash' ? '回收站' : '集成说明'
+        : '回收站'
 
   return (
     <div className={modal !== null ? 'ch-modal-wrap show' : 'ch-modal-wrap'} aria-hidden={modal === null}>

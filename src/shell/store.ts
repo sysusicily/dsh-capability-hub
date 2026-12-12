@@ -46,7 +46,6 @@ export type ModalState =
   | { kind: 'uninstall'; key: string; agent?: AgentId }
   | { kind: 'activity' }
   | { kind: 'trash' }
-  | { kind: 'integration' }
   | null
 
 /** Everything the page renders. */
@@ -353,10 +352,6 @@ export class HubStore {
 
   openTrash(): void {
     this.patch({ modal: { kind: 'trash' } })
-  }
-
-  openIntegration(): void {
-    this.patch({ modal: { kind: 'integration' } })
   }
 
   /** Put one recycle-bin item back and refresh the page. */

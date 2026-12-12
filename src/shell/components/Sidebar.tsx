@@ -9,7 +9,7 @@ import { Icon } from '../icons.js'
 import type { HubState, HubStore } from '../store.js'
 import { inDsh } from '../view.js'
 /** Package version shown by the chip; kept in step with package.json. */
-const VERSION = 'capability-hub v0.1.0'
+const VERSION = 'capability-hub v0.1.1'
 
 /**
  * One sidebar.
@@ -126,10 +126,6 @@ export function Sidebar({ state, store }: { state: HubState; store: HubStore }):
       <button type="button" className="ch-nav-item" onClick={() => store.openActivity()}>
         <Icon name="clock" />
         操作记录
-      </button>
-      <button type="button" className="ch-nav-item" onClick={() => store.openIntegration()}>
-        <Icon name="code" />
-        集成说明
       </button>
       <div className="ch-side-foot">
         <div className="ch-plugin-chip">

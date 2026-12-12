@@ -185,15 +185,6 @@ export function CapabilityHubPage({ api }: { api: HubApi }): ReactNode {
                 />
                 <kbd>{hint}</kbd>
               </label>
-              <button
-                type="button"
-                className="ch-icon-btn ch-ghost"
-                title="集成说明"
-                aria-label="集成说明"
-                onClick={() => store.openIntegration()}
-              >
-                <Icon name="info" />
-              </button>
             </div>
           </div>
 

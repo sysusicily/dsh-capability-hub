@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from 'react';
 /** Prototype glyph names. */
-export type IconName = 'hub' | 'terminal' | 'grid' | 'bridge' | 'search' | 'plus' | 'close' | 'down' | 'refresh' | 'trash' | 'power' | 'code' | 'copy' | 'bolt' | 'info' | 'alert' | 'clip' | 'folder' | 'check' | 'undo' | 'list' | 'card' | 'export' | 'clock' | 'shield' | 'spark';
+export type IconName = 'hub' | 'terminal' | 'grid' | 'bridge' | 'search' | 'plus' | 'close' | 'down' | 'refresh' | 'trash' | 'power' | 'copy' | 'bolt' | 'info' | 'alert' | 'clip' | 'folder' | 'check' | 'undo' | 'list' | 'card' | 'export' | 'clock' | 'shield' | 'spark';
 /**
  * One prototype glyph.
  * @param props - glyph, edge length and extra class.

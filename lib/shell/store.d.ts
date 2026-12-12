@@ -38,8 +38,6 @@ export type ModalState = {
     kind: 'activity';
 } | {
     kind: 'trash';
-} | {
-    kind: 'integration';
 } | null;
 /** Everything the page renders. */
 export interface HubState {
@@ -117,7 +115,6 @@ export declare class HubStore {
     openUninstall(key: string, agent?: AgentId): void;
     openActivity(): void;
     openTrash(): void;
-    openIntegration(): void;
     /** Put one recycle-bin item back and refresh the page. */
     restoreTrash(id: string): Promise<void>;
     /** Delete one recycle-bin item permanently. */

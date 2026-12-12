@@ -287,8 +287,8 @@ describe('HubStore stream and view state', () => {
     store.closeModal()
     store.openUninstall('mcp:a')
     expect(store.getState().modal).toEqual({ kind: 'uninstall', key: 'mcp:a' })
-    store.openIntegration()
-    expect(store.getState().modal).toEqual({ kind: 'integration' })
+    store.openTrash()
+    expect(store.getState().modal).toEqual({ kind: 'trash' })
   })
 })
 

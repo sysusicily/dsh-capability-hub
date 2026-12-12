@@ -1,7 +1,7 @@
 /**
- * The four dialogs: install (paste/discover/skill/catalog), uninstall
- * confirmation, activity log and integration notes. A closed dialog stays
- * mounted for its 180ms exit transition.
+ * The dialogs: install (paste/discover/skill/catalog), uninstall confirmation,
+ * activity log and the recycle bin. A closed dialog stays mounted for its
+ * 180ms exit transition.
  */
 import { type ReactNode } from 'react';
 import type { HubState, HubStore } from '../store.js';

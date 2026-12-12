@@ -6,7 +6,7 @@ DeepSeek Harness 的 MCP 与 Skill 管理页。在左侧栏打开「能力中心
 - **其它 Agent**：只读查看本机已安装的 Claude Code、Cursor、CodeBuddy CLI、WorkBuddy、Codex CLI、OpenCode、Antigravity、Gemini CLI、OpenClaw、GitHub Copilot CLI、Kiro、Factory Droid、Cline CLI、Crush、Amp、Junie、Grok Build、Mistral Vibe、Kilo Code、Qwen Code、Kimi Code、Trae、Qoder 的 MCP 配置和 Skill 目录。
 - **待引入**：列出其它 Agent 已有、DSH 还没有的能力，可逐项或一次性引入。引入会在 DSH 里建立副本，原来的配置保持原样；凭据以占位符保存。
 - **安装**：粘贴 MCP 配置（JSON、JSONC、TOML），从本机发现的能力引入，或用本地目录、单个 Skill 文件、Git 地址、zip / tar.gz / tgz / tar 压缩包安装 Skill，也可以从随包的内置索引选择。
-- **查找与导出**：搜索能力、工具和来源，按类型和状态筛选，切换列表或卡片，并打开详情。导出当前列表时，凭据显示为掩码。侧栏还可以查看操作记录和集成说明。
+- **查找与导出**：搜索能力、工具和来源，按类型和状态筛选，切换列表或卡片，并打开详情。导出当前列表时，凭据显示为掩码。侧栏还可以查看操作记录和回收站。
 
 ## 安装
 
